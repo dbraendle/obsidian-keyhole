@@ -82,9 +82,34 @@ export async function http(params: RequestUrlParam, what: string): Promise<Reque
 		throw new StorageError(t("storage.networkError", { what, error: err instanceof Error ? err.message : t("error.unknown") }));
 	}
 	if (res.status >= 400) {
-		throw new StorageError(`${what}: ${describeStatus(res.status)}`, res.status);
+		const reason = s3Reason(res);
+		throw new StorageError(`${what}: ${describeStatus(res.status)}${reason ? ` ${reason}` : ""}`, res.status);
 	}
 	return res;
+}
+
+/**
+ * S3 error codes that tell a user what to fix. Only these known codes are shown, never the
+ * storage's own text (it may echo request details).
+ */
+const S3_REASONS = {
+	SignatureDoesNotMatch: "storage.s3.signature",
+	InvalidAccessKeyId: "storage.s3.accessKeyId",
+	RequestTimeTooSkewed: "storage.s3.clock",
+	NoSuchBucket: "storage.s3.bucket",
+	AccessDenied: "storage.s3.denied",
+} as const;
+
+/** The reason an S3 storage gave for an error, as a hint for the user, or "". */
+function s3Reason(res: RequestUrlResponse): string {
+	let text: string;
+	try {
+		text = res.text;
+	} catch {
+		return "";
+	}
+	const code = /<Code>([A-Za-z]+)<\/Code>/.exec(text)?.[1] ?? "";
+	return code in S3_REASONS ? `(${code}: ${t(S3_REASONS[code as keyof typeof S3_REASONS])})` : "";
 }
 
 export function describeStatus(status: number): string {

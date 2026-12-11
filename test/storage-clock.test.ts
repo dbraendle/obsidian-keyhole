@@ -59,3 +59,13 @@ describe("WebDAV listing (Codex, final pass)", () => {
 		expect(calls.map((c) => new URL(c.url).pathname)).not.toContain("/files/index/cd/");
 	});
 });
+
+describe("S3 error reasons (beta feedback)", () => {
+	it("names the reason R2 or S3 gave for a 403, but only known codes", async () => {
+		const s3 = new S3Backend({ endpoint: "https://s3.example.com", region: "auto", bucket: "b", pathStyle: true, accessKeyId: "AK", secretAccessKey: "SK" });
+		answer = () => ({ status: 403, headers: {}, text: "<Error><Code>SignatureDoesNotMatch</Code><Message>secret details</Message></Error>" });
+		await expect(s3.put("2026/11/0123456789abcdef-a.txt", new ArrayBuffer(1), "text/plain")).rejects.toThrow(/SignatureDoesNotMatch/);
+		answer = () => ({ status: 403, headers: {}, text: "<Error><Code>SomethingElse</Code></Error>" });
+		await expect(s3.put("2026/11/0123456789abcdef-a.txt", new ArrayBuffer(1), "text/plain")).rejects.not.toThrow(/SomethingElse/);
+	});
+});

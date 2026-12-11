@@ -8,6 +8,7 @@
 - Clean-up leaves files alone that were linked again within the last 7 days, like new uploads.
 - S3 reads the storage's clock from any answer, so credentials limited to the vault's prefix work too.
 - Secret and key fields (settings and set-up guide) read what is in the field when you press the button: on phones, pasting or autofill did not always register, and Keyhole asked you to paste again. A storage secret field now refuses an encryption key (`keyhole-key-v1:…`) and says where it belongs.
+- Storage errors from S3 and R2 name the reason when it tells what to fix (secret does not match the access key ID, unknown access key ID, device clock off, no such bucket, missing permission).
 - WebDAV listings ask for a few folders at a time and skip folders outside what is asked for.
 
 ## 0.11.6
