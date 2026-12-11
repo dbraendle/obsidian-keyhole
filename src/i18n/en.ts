@@ -128,6 +128,7 @@ export const en = {
 	"storage.downloadFailed": "Download failed",
 	"storage.listFailed": "Listing files failed",
 	"storage.deleteFailed": "Deleting failed",
+	"storage.moveFailed": "Moving failed",
 	"storage.mkcolFailed": "Creating folder failed",
 	"storage.networkError": "{what}: network error ({error})",
 	"storage.status401": "not authorized (401) – check the credentials",
@@ -275,6 +276,8 @@ export const en = {
 	"files.delete.others": "Careful: {count} other note(s) use this file too ({notes}); they will show an error afterwards.",
 	"files.delete.confirm": "Delete",
 	"files.deleted": "Keyhole: \"{name}\" deleted.",
+	"files.delete.trashText": "\"{name}\" will be moved to the trash in your storage and its link removed from this note. A device that still needs the file brings it back on its own.",
+	"files.trashed": "Keyhole: \"{name}\" moved to the trash.",
 	"common.cancel": "Cancel",
 
 	// Clean-up
@@ -294,6 +297,12 @@ export const en = {
 	"cleanup.confirm.text": "{count} file(s) will be deleted from your storage. This cannot be undone.",
 	"cleanup.deleting": "Keyhole: deleting 1 file…|Keyhole: deleting {count} files…",
 	"cleanup.done": "Keyhole: 1 file deleted.|Keyhole: {count} files deleted.",
+	"cleanup.trash": "Move 1 file to the trash ({size})|Move {count} files to the trash ({size})",
+	"cleanup.confirm.trashTitle": "Move these files to the trash?",
+	"cleanup.confirm.trashText": "1 file will be moved to the trash in your storage. A device that still needs it brings it back on its own.|{count} files will be moved to the trash in your storage. A device that still needs one brings it back on its own.",
+	"cleanup.confirm.trash": "Move to trash",
+	"cleanup.trashing": "Keyhole: moving 1 file to the trash…|Keyhole: moving {count} files to the trash…",
+	"cleanup.trashed": "Keyhole: 1 file moved to the trash.|Keyhole: {count} files moved to the trash.",
 
 	// Hint bar
 	"hint.text": "This note has 1 local attachment.|This note has {count} local attachments.",
@@ -375,6 +384,27 @@ export const en = {
 	"moveAll.progress": "Keyhole: moving attachments … {done} of {count}",
 	"moveAll.kept": "1 local file stays, because something still links to it or the setting says so.|{count} local files stay, because something still links to them or the setting says so.",
 	"moveAll.skipped": "1 skipped: no note shows it as an embed.|{count} skipped: no note shows them as embeds.",
+	"settings.trash": "Trash in the storage",
+	"settings.trash.enabled": "Move deleted files to the trash",
+	"settings.trash.enabled.desc":
+		"Recommended. Keyhole can never know for sure that a file is no longer needed: a note on a device that has not synced for a while, or one written by a script, may still use it. So deleting moves the file to the folder \"trash\" in your storage, and a device that needs it later brings it back on its own. Turned off, files are deleted right away and cannot be brought back.",
+	"settings.trash.auto": "Empty the trash automatically",
+	"settings.trash.auto.desc":
+		"Off by default, and worth thinking twice about: a file deleted from the trash is gone for good, also for a device that has not synced since. Before deleting, Keyhole puts back every file a note in this vault still links. It runs at most once a day per device, about an hour after Obsidian starts.",
+	"settings.trash.days": "Delete from the trash after (days)",
+	"settings.trash.days.desc": "Counted from the day a file was moved to the trash. At least {min} days.",
+	"settings.trash.empty": "Empty trash",
+	"settings.trash.empty.desc": "Shows how much is in the trash and lets you delete it for good.",
+	"trash.nothing": "Keyhole: the trash is empty.",
+	"trash.confirm.title": "Empty the trash?",
+	"trash.confirm.text":
+		"1 file ({size}) will be deleted from your storage for good. If a note in this vault still links it, it goes back instead. A device that has not synced for a while may still need it; once deleted, it cannot be brought back.|{count} files ({size}) will be deleted from your storage for good. Files that a note in this vault still links go back instead. A device that has not synced for a while may still need some of them; once deleted, they cannot be brought back.",
+	"trash.confirm": "Delete for good",
+	"trash.emptying": "Keyhole: emptying the trash…",
+	"trash.done": "Keyhole: trash emptied. Deleted: {removed}. Put back because a note still uses them: {restored}.",
+	"trash.autoDone": "Keyhole emptied the trash (automatic, see settings). Deleted: {removed}. Put back because a note still uses them: {restored}.",
+	"trash.summary": "In the trash: 1 file, {size}|In the trash: {count} files, {size}",
+	"trash.summary.desc": "Deleted files wait there, so a device that still needs one can bring it back.",
 	"settings.cleanup": "Clean up storage",
 	"settings.cleanup.desc": "Finds files in your storage that no note in this vault uses anymore and lets you delete them.",
 	"settings.restoreVault": "Bring all files back into the vault",

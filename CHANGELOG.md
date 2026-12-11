@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Trash in the storage** (on by default): removing a file (clean-up, "Delete from storage") moves it to `trash/<date>/` in your storage instead of deleting it. A device that needs a file from the trash brings it back on its own, so a device that has not synced for a while never ends up with broken links. Only "Empty trash" deletes for good, and it puts back every file a note still links. Emptying automatically can be turned on (at least 30 days). Can be turned off. The README explains why Keyhole is this careful.
+
 ## 0.11.5
 
 - Updates development dependencies (Obsidian API types 1.16.0, ESLint, typescript-eslint, Vitest, Node types) and the CI's setup-node action, and moves two build-time packages past published advisories (cross-spawn 7.1.2, minimatch 11.0.10). None of them is part of the plugin itself; no functional change.

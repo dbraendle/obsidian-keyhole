@@ -90,6 +90,15 @@ With it, the storage provider sees only ciphertext and no file names. It is off 
 - **Existing files** (0.7): "Encrypt existing files" downloads each unencrypted file, uploads it again encrypted (without shrinking it a second time) and rewrites the URLs in notes and canvases. It does not delete the old objects: other devices may not have synced the rewritten notes yet, so that is left to the clean-up.
 - **Not yet**: changing the key.
 
+### 8. Deleting: the trash (since 0.12)
+
+No device can know that a file is unused. It sees only its own copy of the notes, and that copy may be behind: another device may not have synced for months, and scripts can write notes while Obsidian is closed. A grace period on upload age does not help against that: a two-year-old photo can be linked again tomorrow. So Keyhole itself never deletes for good on its own initiative unless asked to.
+
+- **Removing moves** the object to `{prefix}trash/{yyyy-mm-dd}/{key}` (`src/trash.ts`). The day is part of the key because WebDAV `MOVE` keeps the old modification time; the age in the trash must not depend on the storage's dates. Moves never lose the source: S3 copies on the server (`CopyObject`) and deletes after; WebDAV `MOVE` with `Overwrite: F` after creating the target folders (servers disagree on how they report a missing one: 409, rclone 403); the Keyhole server has no move, so the file is copied through the device and deleted afterwards.
+- **Self-healing**: when a download answers 404, the resolver looks for the key in the trash and moves the newest copy back, then loads it. Streamed media are loaded by the player, so a media `error` triggers the same once.
+- **Emptying** (by hand, or automatically if turned on) deletes trash entries for good, except those whose original key a note in this vault links: those go back. The automatic run is off by default, never removes entries younger than 30 days, runs at most once a day per device (device-local timestamp) and only an hour after start.
+- **Residual risk, stated plainly**: a file deleted from the trash is gone. A device that was offline longer than the trash was kept loses it. The trash makes that window as long as the user wants and puts the decision with them; it cannot close it.
+
 ## Known limits and open questions
 
 - **Android is not yet verified on a device.** iOS (iPhone) is. On Android, verify that the scheme renders as `<img>`, paste, the multi-select picker and the share sheet for downloads.

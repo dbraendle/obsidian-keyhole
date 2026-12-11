@@ -53,6 +53,13 @@ export interface KeyholeSettings {
 	editMaxHeightPercent: number;
 	fallbackToLocal: boolean;
 
+	/** Deleting moves files to the trash in the storage instead of removing them (see trash.ts). */
+	trashEnabled: boolean;
+	/** Empty the trash on its own. Off by default: a file removed from the trash is gone for good. */
+	trashAutoDelete: boolean;
+	/** Age in the trash after which the automatic run removes a file; never less than MIN_TRASH_DAYS. */
+	trashAutoDeleteDays: number;
+
 	/** Encrypt new uploads. Reading encrypted files only needs the key on the device. */
 	e2eEnabled: boolean;
 	/** Non-secret fingerprint of the vault's encryption key; empty until encryption was set up. */
@@ -105,6 +112,10 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	limitEditHeight: true,
 	editMaxHeightPercent: 50,
 	fallbackToLocal: true,
+
+	trashEnabled: true,
+	trashAutoDelete: false,
+	trashAutoDeleteDays: 90,
 
 	e2eEnabled: false,
 	e2eFingerprint: "",

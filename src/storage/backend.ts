@@ -22,6 +22,11 @@ export interface StorageBackend {
 	/** All stored objects whose key starts with prefix. */
 	list(prefix: string): Promise<StoredObject[]>;
 	delete(key: string): Promise<void>;
+	/**
+	 * Moves an object (into the trash and back). Must never lose the source: it is only
+	 * removed once the copy is in place. Backends without it get copied through this device.
+	 */
+	move?(from: string, to: string): Promise<void>;
 }
 
 export interface StoredObject {

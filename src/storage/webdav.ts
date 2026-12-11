@@ -133,6 +133,31 @@ export class HttpBackend implements StorageBackend {
 		return out;
 	}
 
+	async move(from: string, to: string): Promise<void> {
+		if (this.config.keyholeServer) {
+			// The Keyhole server has no move: copy through this device, then delete.
+			const data = await this.get(from);
+			await this.put(to, data, "application/octet-stream");
+			await this.delete(from);
+			return;
+		}
+		const request = {
+			url: this.url(from),
+			method: "MOVE",
+			headers: { Authorization: this.authHeader, Destination: this.url(to), Overwrite: "F" },
+		};
+		// Servers disagree on how they report a missing target folder (409, rclone: 403),
+		// so the folders are created first. Overwrite "F": never replace a file silently.
+		await this.createFolders(to);
+		try {
+			await http(request, t("storage.moveFailed"));
+		} catch (err) {
+			if (!(err instanceof StorageError) || err.status !== 412) throw err;
+			// The target exists already. Keys are content-addressed, so it holds the same file.
+			await this.delete(from);
+		}
+	}
+
 	async delete(key: string): Promise<void> {
 		await http(
 			{ url: this.url(key), method: "DELETE", headers: { Authorization: this.authHeader } },

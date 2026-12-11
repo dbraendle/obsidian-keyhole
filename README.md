@@ -101,7 +101,19 @@ To move everything at once, open the **File overview** and press **Move all**: e
 
 ### Keeping the storage tidy
 
-Deleting a link does not delete the file. **Clean up storage** compares your storage with the notes of this vault and lists files no note uses anymore; you pick what to delete. Only files that Keyhole uploaded under this vault's key prefix are listed, never other files in the same bucket. Deleting is permanent unless your storage keeps versions. Files from the last 7 days are hidden by default, because notes on other devices may not have synced yet.
+Deleting a link does not delete the file. **Clean up storage** compares your storage with the notes of this vault and lists files no note uses anymore; you pick what to remove. Only files that Keyhole uploaded under this vault's key prefix are listed, never other files in the same bucket. Files from the last 7 days are hidden by default, because notes on other devices may not have synced yet.
+
+### The trash, and why Keyhole is careful about deleting
+
+Keyhole can never know for sure that a file is no longer needed. It only sees the notes on the device it runs on. A phone that has not synced for months, a laptop that was off, or a script that writes notes while Obsidian is closed may all still link a file that looks unused here. A file deleted from the storage is gone for every one of them.
+
+So Keyhole does not delete files right away. **Removing a file (clean-up, or "Delete from storage" in a note) moves it to the trash**: the folder `trash/<date>/` in your storage, under this vault's key prefix. Then:
+
+- **Files come back on their own.** When a device needs a file that is in the trash (a note shows it, a video plays it), Keyhole moves it back to where it was. The old phone that syncs after months just works.
+- **Only emptying the trash deletes for good.** "Empty trash" (settings, or in clean-up) shows how much is there and asks first. Files that a note in this vault still links are put back instead of deleted.
+- **Emptying automatically is possible, but off by default.** You can turn it on and choose after how many days (at least 30, counted from the day a file went into the trash). It runs at most once a day per device, about an hour after Obsidian starts, and also puts back every file a note here still links. Think of it as "after this long, I accept that a device which has not synced since loses these files".
+
+The trash can be turned off (settings, "Trash in the storage"). Then removing deletes right away, as in versions before 0.12. If several vaults share one storage, give each its own key prefix: otherwise they share one trash, and emptying it in one vault can remove a file the other still uses.
 
 ### End-to-end encryption (optional)
 

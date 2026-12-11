@@ -18,12 +18,16 @@ import { LocalAttachmentHint } from "./hint";
 import { initLanguage, t } from "./i18n";
 import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, S3_SECRET_ID } from "./secrets";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
+import { MIN_TRASH_DAYS, restoreFromTrash } from "./trash";
 
 const MB = 1024 * 1024;
 const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
 
 /** Device-local: the set-up guide was shown on this device. */
 const SETUP_SEEN_KEY = "keyhole-setup-seen";
+/** When this device last emptied the trash on its own (device-local, not synced). */
+const TRASH_RUN_KEY = "keyhole-trash-last-run";
+const HOUR_MS = 3600 * 1000;
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
@@ -56,6 +60,7 @@ export default class KeyholePlugin extends Plugin {
 				streamLargeMedia: this.settings.streamLargeMedia,
 			}),
 			() => this.keyForReading(),
+			(key) => restoreFromTrash(this.getBackend(), key, this.settings.keyPrefix),
 		);
 		this.renderer = new Renderer(this.resolver, (message) => this.reportError(message));
 		this.renderer.setAlias(this.settings.alias);
@@ -177,6 +182,8 @@ export default class KeyholePlugin extends Plugin {
 			this.registerEvent(this.app.workspace.on("window-open", (_win, win) => this.watchWindow(win)));
 			this.reapplyToolbar();
 			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
+			// Checked hourly, so the first run is an hour after start: time for notes to sync in.
+			this.registerInterval(window.setInterval(() => void this.emptyTrashOnSchedule(), HOUR_MS));
 		});
 
 		this.addCommand({
@@ -566,6 +573,29 @@ export default class KeyholePlugin extends Plugin {
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
 		this.onSettingsChanged();
+	}
+
+	/**
+	 * Empties the trash on its own if that is turned on: at most once a day per device, never
+	 * files younger than MIN_TRASH_DAYS, and files a note here still links go back instead.
+	 */
+	private async emptyTrashOnSchedule(): Promise<void> {
+		if (!this.settings.trashAutoDelete || !this.secretUsable()) return;
+		const last = Number(this.app.loadLocalStorage(TRASH_RUN_KEY) ?? 0);
+		if (Date.now() - last < 24 * HOUR_MS) return;
+		this.app.saveLocalStorage(TRASH_RUN_KEY, String(Date.now()));
+		try {
+			const result = await this.files.emptyTrash(Math.max(MIN_TRASH_DAYS, this.settings.trashAutoDeleteDays));
+			if (result.removed || result.restored || result.failed.length) {
+				new Notice(
+					t("trash.autoDone", { removed: result.removed, restored: result.restored }) +
+						(result.failed.length ? ` ${t("move.failed", { list: result.failed.join(", ") })}` : ""),
+					10000,
+				);
+			}
+		} catch (err) {
+			console.warn("Keyhole: emptying the trash failed", err);
+		}
 	}
 
 	/** The storage address and account are filled in (they sync with the vault). */
