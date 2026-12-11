@@ -20,7 +20,7 @@ import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, 
 import { chooseVaultId, migrateStorageSecret, migrateVaultKey, rememberVaultId, scopedId } from "./keychain";
 import { setupOffer } from "./setup-rules";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
-import { MarkKeeper } from "./marks";
+import { MarkKeeper, MIN_MARK_DAYS } from "./marks";
 import { cursorTargetFor, menuTargetFor } from "./embed-target";
 import { placeCursorAfterEmbed } from "./editor-cursor";
 
@@ -35,6 +35,10 @@ const SETUP_HINT_KEY = "keyhole-setup-hint";
 const SHOWN_KEY = "keyhole-shown";
 /** Writing the shown files waits this long, so a note full of pictures writes once. */
 const SHOWN_SAVE_DELAY_MS = 2000;
+/** Showings are remembered this many days beyond the deletion period. */
+const SHOWN_EXTRA_DAYS = 30;
+/** How often a running Obsidian checks remembered showings against the marks. */
+const SWEEP_INTERVAL_MS = 30 * 60 * 1000;
 /** Device-local: this device worked with the vault (a secret or key saved here, a connection test passed, or the secret worked on start). */
 const DEVICE_USED_KEY = "keyhole-device-used";
 /** Device-local: the vault ids this device used for its keychain entries (see keychain.ts). */
@@ -56,6 +60,8 @@ export default class KeyholePlugin extends Plugin {
 				if (!this.shownTimer) this.shownTimer = window.setTimeout(() => this.saveShown(), SHOWN_SAVE_DELAY_MS);
 			},
 		},
+		// Showings count well beyond the deletion period, so none is forgotten before its mark is due.
+		() => Math.max(MIN_MARK_DAYS, this.settings.deleteMarkedDays) + SHOWN_EXTRA_DAYS,
 	);
 	private backend: StorageBackend | null = null;
 	private cache!: FileCache;
@@ -212,6 +218,14 @@ export default class KeyholePlugin extends Plugin {
 			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
 			// Files shown offline last time: take their marks back now (one listing, reused when showing).
 			void this.keeper.sweep();
+			// And again whenever the device is back online or back in the foreground (a file shown
+			// offline would otherwise wait for the next listing), and regularly while Obsidian runs.
+			this.registerDomEvent(window, "online", () => void this.keeper.sweep(true));
+			const doc = activeDocument;
+			this.registerDomEvent(doc, "visibilitychange", () => {
+				if (doc.visibilityState === "visible") void this.keeper.sweep(true);
+			});
+			this.registerInterval(window.setInterval(() => void this.keeper.sweep(true), SWEEP_INTERVAL_MS));
 		});
 
 		this.addCommand({

@@ -112,11 +112,13 @@ Keyhole can never know for sure that a file is no longer needed. It only sees th
 So deleting takes two steps:
 
 1. **Marking.** Clean-up, or "Mark for deletion in storage" on a file in a note, only marks the file. **The file stays exactly where it is in your storage**, and every link to it keeps working, on every device and with every Keyhole version. The marks are small files in the folder `removed/` next to your uploads (`removed/2026-11-<name>` for the file `2026/11/<name>`); that folder is the list of what is marked. Don't be surprised to still see marked files in your storage: they are only deleted in step 2.
-2. **Deleting.** **Delete marked files** (in the settings and in the clean-up dialog) deletes, for good, the files marked at least a set number of days ago (30 by default, never fewer), and their marks. Keyhole never does this on its own; you decide when.
+2. **Deleting (beta).** **Delete marked files** (under Tools in the settings, and in the clean-up dialog) deletes, for good, the files marked at least a set number of days ago (30 by default, never fewer), and their marks. Keyhole never does this on its own; you decide when.
 
 **A mark is taken back as soon as a file turns out to be needed:** when any device with Keyhole 0.12 shows it, when the same file is uploaded or linked again ("Store each file only once"), and when a note on the device that deletes links it. So a phone that comes back after two weeks with a note that still uses a marked file simply shows it, and the file stays.
 
 What this means for you: pick the number of days to be longer than any of your devices goes without being used. A device that stays off for longer, or still runs Keyhole 0.11, may find files gone that it still links. Deleting decides by the age of the mark alone; no check across devices can know for sure that nobody needs a file without a central coordinator, and Keyhole has none on purpose.
+
+> **Deleting marked files is a beta feature, still in development. Use it with care.** Why it is not trivial: every device sees only its own notes, and there is no central place that knows all of them. Keyhole protects a marked file when a note on the deleting device links it, or when any device with Keyhole 0.12 shows it with a connection while it is marked (also shortly after coming back online; devices remember what they showed, longer than the deletion period). What it cannot protect: a file whose note exists on only one device, for example because a folder is left out of sync elsewhere, and that this device never opened with a connection during the period.
 
 #### Known limits
 

@@ -263,3 +263,52 @@ describe("taking marks back when a file is shown", () => {
 		await expect(keeper.takeBack(KEY)).rejects.toThrow();
 	});
 });
+
+describe("showings and the deletion period (Codex, beta.7)", () => {
+	const DAY_MS = 24 * 3600 * 1000;
+	const storeOf = () => {
+		let saved: unknown = null;
+		return { load: () => saved, save: (d: unknown) => void (saved = d) };
+	};
+	const flush = () => new Promise((r) => setTimeout(r, 0));
+
+	it("a showing offline still counts after a deletion period longer than 60 days", async () => {
+		for (const [keepDays, expectMarked] of [[60, true], [120, false]] as const) {
+			const backend = new MemoryBackend();
+			let now = Date.parse("2026-01-01T00:00:00Z");
+			backend.now = now;
+			await backend.put(KEY, bytes("photo"));
+			await mark(backend, KEY);
+			const store = storeOf();
+			now += DAY_MS;
+			backend.fail = true; // the phone shows it offline, from its cache
+			new MarkKeeper(() => backend, () => "", () => now, store, () => keepDays).used(KEY);
+			await flush();
+			backend.fail = false;
+			now += 90 * DAY_MS; // back online after 90 days, Obsidian restarted
+			await new MarkKeeper(() => backend, () => "", () => now, store, () => keepDays).sweep(true);
+			expect((await listMarks(backend, "")).length > 0).toBe(expectMarked);
+		}
+	});
+
+	it("back online, a fresh check takes back a mark the cached list did not know", async () => {
+		const backend = new MemoryBackend();
+		let now = Date.parse("2026-01-01T00:00:00Z");
+		backend.now = now;
+		await backend.put(KEY, bytes("photo"));
+		const keeper = new MarkKeeper(() => backend, () => "", () => now, storeOf());
+		await keeper.takeBack(KEY); // caches a list without marks
+		now += 60 * 1000;
+		backend.now = now;
+		await mark(backend, KEY); // the laptop marks it
+		now += 60 * 1000;
+		backend.fail = true;
+		keeper.used(KEY); // the phone shows it offline
+		await flush();
+		backend.fail = false;
+		await keeper.sweep();
+		expect(await listMarks(backend, "")).toHaveLength(1); // the cached list still does not know
+		await keeper.sweep(true);
+		expect(await listMarks(backend, "")).toHaveLength(0);
+	});
+});

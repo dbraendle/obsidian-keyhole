@@ -174,7 +174,7 @@ export interface ShownStore {
 /** How long a device remembers that it showed a file. */
 export const SHOWN_DAYS = 60;
 /** At most this many shown files are remembered (the most recently shown). */
-export const SHOWN_MAX = 3000;
+export const SHOWN_MAX = 10000;
 /** A file shown again is written down anew only after this long (keeps writes rare). */
 const SHOWN_REWRITE_MS = 5 * 60 * 1000;
 /**
@@ -191,7 +191,7 @@ const SHOWN_SKEW_MS = 15 * 60 * 1000;
  *
  * The list may not know a fresh mark yet, and a file shown offline (from the cache) cannot
  * be unmarked at that moment. So the device also remembers which files it showed and when
- * (SHOWN_DAYS, at most SHOWN_MAX). Every time it fetches the list of marks, it takes back the
+ * (at least SHOWN_DAYS and longer than the deletion period, at most SHOWN_MAX). Every time it fetches the list of marks, it takes back the
  * marks of remembered files shown after the mark was written. A file shown only before it was
  * marked keeps its mark: marking it was the later decision.
  */
@@ -206,7 +206,16 @@ export class MarkKeeper {
 		private readonly prefix: () => string,
 		private readonly now: () => number = () => Date.now(),
 		private readonly store: ShownStore | null = null,
+		/**
+		 * How many days showings count. Never fewer than SHOWN_DAYS, and longer than the deletion
+		 * period: a showing must not be forgotten before the mark it should take back is due.
+		 */
+		private readonly keepDays: () => number = () => SHOWN_DAYS,
 	) {}
+
+	private keepMs(): number {
+		return Math.max(SHOWN_DAYS, this.keepDays()) * DAY_MS;
+	}
 
 	/** This device uses `key`: remember that, and if it is marked, take the mark back (in the background). */
 	used(key: string): void {
@@ -229,9 +238,14 @@ export class MarkKeeper {
 	 * Checks the files this device showed against the marks, once per prefix (from the cached
 	 * list if it is fresh). For start-up: files shown offline last time are unmarked now.
 	 */
-	async sweep(): Promise<void> {
+	async sweep(fresh = false): Promise<void> {
 		const prefixes = new Set([...this.shown().keys()].map((key) => uploadPrefixOf(key, "")));
-		for (const prefix of prefixes) await this.marked(prefix).catch(() => undefined);
+		for (const prefix of prefixes) {
+			// Back online, back in the foreground, or on the regular check: ask the storage now,
+			// not a list from before (it may predate the mark, or be the failed offline attempt).
+			if (fresh) this.listings.delete(prefix);
+			await this.marked(prefix).catch(() => undefined);
+		}
 	}
 
 	/** This device marked `key`: its earlier showings here no longer count against the mark. */
@@ -269,7 +283,7 @@ export class MarkKeeper {
 		} catch {
 			// Unreadable: start with nothing remembered.
 		}
-		const since = this.now() - SHOWN_DAYS * DAY_MS;
+		const since = this.now() - this.keepMs();
 		if (Array.isArray(data)) {
 			const entries = (data as unknown[])
 				.filter((e): e is [string, number] => Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "number")
@@ -288,7 +302,7 @@ export class MarkKeeper {
 		this.saveQueued = true;
 		void Promise.resolve().then(() => {
 			this.saveQueued = false;
-			const since = this.now() - SHOWN_DAYS * DAY_MS;
+			const since = this.now() - this.keepMs();
 			const entries = [...this.shown()].filter(([, at]) => at >= since);
 			try {
 				this.store?.save(entries);

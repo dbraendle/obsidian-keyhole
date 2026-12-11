@@ -396,8 +396,8 @@ export const en = {
 	"cleanup.marked": "Keyhole: 1 file marked for deletion.|Keyhole: {count} files marked for deletion.",
 	"marks.summary": "Marked for deletion: 1 file, {size}|Marked for deletion: {count} files, {size}",
 	"marks.summary.desc": "Marked files stay where they are in your storage (the list is in the folder \"removed\") until you delete them. \"Delete marked files\" deletes those marked at least {days} days ago.",
-	"marks.confirm.title": "Delete marked files?",
-	"marks.confirm.text": "1 file ({size}) was marked for deletion at least {days} days ago and will be deleted from your storage for good. If a note in this vault links it, it is kept and its mark taken back. Update Keyhole to 0.12 on all your devices first: older versions do not take marks back. A device that has not been used for that long may still need the file; once deleted, it cannot be brought back.|{count} files ({size}) were marked for deletion at least {days} days ago and will be deleted from your storage for good. Files that a note in this vault links are kept and their marks taken back. Update Keyhole to 0.12 on all your devices first: older versions do not take marks back. A device that has not been used for that long may still need some of them; once deleted, they cannot be brought back.",
+	"marks.confirm.title": "Delete marked files? (beta)",
+	"marks.confirm.text": "Beta, still in development: use with care. 1 file ({size}) was marked for deletion at least {days} days ago and will be deleted from your storage for good. Kept anyway: a file a note in this vault links, and a file any device with Keyhole 0.12 showed with a connection since it was marked. Why this is not trivial: each device only sees its own notes. A file whose note exists on only one device (for example a folder left out of sync elsewhere), and that this device never opened with a connection during the period, cannot be protected. Update Keyhole to 0.12 on all devices first. Once deleted, it cannot be brought back.|Beta, still in development: use with care. {count} files ({size}) were marked for deletion at least {days} days ago and will be deleted from your storage for good. Kept anyway: files a note in this vault links, and files any device with Keyhole 0.12 showed with a connection since they were marked. Why this is not trivial: each device only sees its own notes. A file whose note exists on only one device (for example a folder left out of sync elsewhere), and that this device never opened with a connection during the period, cannot be protected. Update Keyhole to 0.12 on all devices first. Once deleted, they cannot be brought back.",
 	"marks.confirm": "Delete for good",
 	"marks.deleting": "Keyhole: deleting marked files…",
 	"marks.deletingProgress": "Keyhole: deleting marked files… {done} of {count}",
@@ -411,8 +411,8 @@ export const en = {
 	"settings.tools": "Tools",
 	"settings.marks.days": "Delete marked files after (days)",
 	"settings.marks.days.desc": "Counted from the day a file was marked for deletion. At least {min} days.",
-	"settings.marks.delete": "Delete marked files",
-	"settings.marks.delete.desc": "Deletes, for good, the files marked for deletion at least as many days ago as set above. Keyhole never does this on its own. Update Keyhole to 0.12 on every device first.",
+	"settings.marks.delete": "Delete marked files (beta)",
+	"settings.marks.delete.desc": "Beta, still in development: use with care. Deletes, for good, the files marked for deletion at least as many days ago as set above. Keyhole never does this on its own. A file is kept if a note on this device links it or a device showed it with a connection since it was marked; a note that exists on only one device and is never opened there during the period protects nothing. Update Keyhole to 0.12 on every device first.",
 } as const;
 
 export type TextKey = keyof typeof en;
