@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { MIN_MARK_DAYS } from "./marks";
 import type KeyholePlugin from "./main";
 import type { ToolbarMode } from "./toolbar";
-import { bindingId, checkBinding, fieldValue, HTTP_SECRET_ID, looksLikeVaultKey, S3_SECRET_ID } from "./secrets";
+import { fieldValue, HTTP_SECRET_ID, looksLikeVaultKey, S3_SECRET_ID, type StorageSecretId } from "./secrets";
 
 export class KeyholeSettingTab extends PluginSettingTab {
 	constructor(
@@ -210,22 +210,6 @@ export class KeyholeSettingTab extends PluginSettingTab {
 			},
 			{
 				type: "group",
-				heading: t("settings.marks"),
-				items: [
-					{
-						name: t("settings.marks.days"),
-						desc: t("settings.marks.days.desc", { min: MIN_MARK_DAYS }),
-						control: { type: "number", key: "deleteMarkedDays", min: MIN_MARK_DAYS, max: 3650 },
-					},
-					{
-						name: t("settings.marks.delete"),
-						desc: t("settings.marks.delete.desc"),
-						action: () => void this.plugin.files.confirmDeleteMarked(),
-					},
-				],
-			},
-			{
-				type: "group",
 				heading: t("settings.e2e"),
 				items: [
 					{
@@ -325,6 +309,19 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						control: { type: "toggle", key: "streamLargeMedia" },
 					},
 					{
+						// Only this device's copies: it belongs with the cache, not with the vault-wide tools.
+						name: t("settings.clearCache"),
+						desc: t("settings.clearCache.desc"),
+						action: () => void this.plugin.clearCache(),
+					},
+				],
+			},
+			{
+				// Actions on the whole vault and its storage.
+				type: "group",
+				heading: t("settings.tools"),
+				items: [
+					{
 						name: t("settings.overview"),
 						desc: t("settings.overview.desc"),
 						action: () => this.plugin.openOverview(),
@@ -335,14 +332,19 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						action: () => this.plugin.files.cleanup(),
 					},
 					{
+						name: t("settings.marks.days"),
+						desc: t("settings.marks.days.desc", { min: MIN_MARK_DAYS }),
+						control: { type: "number", key: "deleteMarkedDays", min: MIN_MARK_DAYS, max: 3650 },
+					},
+					{
+						name: t("settings.marks.delete"),
+						desc: t("settings.marks.delete.desc"),
+						action: () => void this.plugin.files.confirmDeleteMarked(),
+					},
+					{
 						name: t("settings.restoreVault"),
 						desc: t("settings.restoreVault.desc"),
 						action: () => void this.plugin.files.restoreVault(),
-					},
-					{
-						name: t("settings.clearCache"),
-						desc: t("settings.clearCache.desc"),
-						action: () => void this.plugin.clearCache(),
 					},
 				],
 			},
@@ -382,16 +384,17 @@ export class KeyholeSettingTab extends PluginSettingTab {
 		);
 	}
 
-	private renderSecret(setting: Setting, refKey: "s3SecretKeyRef" | "httpSecretRef", id: string): void {
+	private renderSecret(setting: Setting, refKey: "s3SecretKeyRef" | "httpSecretRef", baseId: StorageSecretId): void {
 		const settings = this.plugin.settings;
 		const address = () => (refKey === "s3SecretKeyRef" ? settings.s3Endpoint : settings.httpUrl);
-		const stored = () => Boolean(this.app.secretStorage.getSecret(id));
+		const stored = () => this.plugin.secretState(baseId, address()) !== "missing";
 		// A secret saved for another host is not used: say so, instead of "saved".
-		const usable = () => stored() && checkBinding(this.app.secretStorage.getSecret(bindingId(id)), address()) === "ok";
-		const describe = () =>
+		const describe = () => {
+			const state = this.plugin.secretState(baseId, address());
 			setting.setDesc(
-				usable() ? t("settings.secret.saved") : stored() ? t("settings.secret.otherHost") : t("settings.secret.missing"),
+				t(state === "saved" ? "settings.secret.saved" : state === "other-host" ? "settings.secret.otherHost" : "settings.secret.missing"),
 			);
+		};
 		describe();
 		// Read from the field when the button is pressed: on phones, pasting or autofill does not
 		// always fire a change event, so a value kept from onChange can still be empty.
@@ -416,8 +419,7 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						new Notice(t("notice.secretIsVaultKey"), 10000);
 						return;
 					}
-					this.app.secretStorage.setSecret(id, value);
-					this.plugin.bindSecret(id, address());
+					const id = this.plugin.saveSecret(baseId, value, address());
 					await this.setControlValue(refKey, id);
 					if (field) {
 						field.value = "";
@@ -460,6 +462,7 @@ export class KeyholeSettingTab extends PluginSettingTab {
 		try {
 			const backend = this.plugin.createBackend();
 			await backend.test();
+			this.plugin.markDeviceUsed();
 			notice.setMessage(t("notice.testOk"));
 		} catch (err) {
 			notice.setMessage(t("notice.testFailed", { message: err instanceof Error ? err.message : t("error.unknown") }));

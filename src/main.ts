@@ -16,7 +16,9 @@ import { Migrator } from "./migrate";
 import { FileActions } from "./files";
 import { LocalAttachmentHint } from "./hint";
 import { initLanguage, t } from "./i18n";
-import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, S3_SECRET_ID } from "./secrets";
+import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, S3_SECRET_ID, type StorageSecretId } from "./secrets";
+import { chooseVaultId, migrateStorageSecret, migrateVaultKey, rememberVaultId, scopedId } from "./keychain";
+import { setupOffer } from "./setup-rules";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
 import { MarkKeeper } from "./marks";
 
@@ -27,6 +29,10 @@ const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
 const SETUP_SEEN_KEY = "keyhole-setup-seen";
 /** Device-local: the hint about a missing secret or key was shown (one per reason). */
 const SETUP_HINT_KEY = "keyhole-setup-hint";
+/** Device-local: this device worked with the vault (a secret or key saved here, a connection test passed, or the secret worked on start). */
+const DEVICE_USED_KEY = "keyhole-device-used";
+/** Device-local: the vault ids this device used for its keychain entries (see keychain.ts). */
+const VAULT_IDS_KEY = "keyhole-vault-ids";
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
@@ -50,8 +56,9 @@ export default class KeyholePlugin extends Plugin {
 	async onload(): Promise<void> {
 		initLanguage();
 		await this.loadSettings();
-		this.adoptSecretBindings();
+		this.rememberVaultId();
 		await this.refreshKeyState();
+		if (this.secretUsable()) this.markDeviceUsed();
 
 		this.cache = new FileCache(`keyhole-cache/${this.app.vault.getName()}`);
 		this.resolver = new Resolver(
@@ -303,11 +310,14 @@ export default class KeyholePlugin extends Plugin {
 
 	async loadSettings(): Promise<void> {
 		const data = ((await this.loadData()) ?? {}) as Partial<KeyholeSettings>;
-		this.settings = { ...DEFAULT_SETTINGS, ...data };
+		const vault = chooseVaultId(data.vaultId, this.settings.vaultId);
+		this.settings = { ...DEFAULT_SETTINGS, ...data, vaultId: vault.id };
 		// Until 0.10 there was one choice of all / media / images instead of a switch per kind.
 		if (data.uploadImages === undefined && data.uploadScope) Object.assign(this.settings, kindsForScope(data.uploadScope));
 		// Before the metadata choice existed, pictures kept their metadata exactly when shrinking was off.
 		if (data.imageMetadata === undefined && data.optimizeImages === false) this.settings.imageMetadata = "keep";
+		// A new vault id has to reach the other devices, so their keychain entries get the same name.
+		if (vault.save) await this.saveData(this.settings);
 	}
 
 	/** Called by the settings tab after every change. */
@@ -358,10 +368,10 @@ export default class KeyholePlugin extends Plugin {
 	 * Reads a secret from the keychain, but only for the host it was saved for:
 	 * the storage address is a (possibly synced) setting, the secret is not.
 	 */
-	private secret(id: string, url: string, what: string): string {
-		const value = this.app.secretStorage.getSecret(id);
+	private secret(baseId: StorageSecretId, url: string, what: string): string {
+		const value = this.storedSecret(baseId, url);
 		if (!value) throw new StorageError(t("storage.noSecret", { what }));
-		const bound = this.app.secretStorage.getSecret(bindingId(id));
+		const bound = this.app.secretStorage.getSecret(bindingId(this.keychainId(baseId)));
 		if (checkBinding(bound, url) !== "ok") {
 			throw new StorageError(
 				bound
@@ -372,28 +382,70 @@ export default class KeyholePlugin extends Plugin {
 		return value;
 	}
 
-	/** Remembers in the keychain which host a secret belongs to. Called when a secret is saved. */
-	bindSecret(id: string, url: string): void {
+	/** This vault's keychain id for one of the entries in secrets.ts. */
+	keychainId(baseId: string): string {
+		return scopedId(baseId, this.settings.vaultId);
+	}
+
+	/** Vault ids this device used before for this vault (see keychain.ts). */
+	private previousVaultIds: string[] = [];
+
+	private rememberVaultId(): void {
+		const known: unknown = this.app.loadLocalStorage(VAULT_IDS_KEY);
+		const { previous, next } = rememberVaultId(known, this.settings.vaultId);
+		this.previousVaultIds = previous;
+		if (JSON.stringify(known) !== JSON.stringify(next)) this.app.saveLocalStorage(VAULT_IDS_KEY, next);
+	}
+
+	/**
+	 * This vault's storage secret on this device, or null. An entry of an older
+	 * version is carried over first if it was saved for the host `url` points to.
+	 */
+	storedSecret(baseId: StorageSecretId, url: string): string | null {
+		migrateStorageSecret(this.app.secretStorage, baseId, this.settings.vaultId, url, this.previousVaultIds);
+		return this.app.secretStorage.getSecret(this.keychainId(baseId));
+	}
+
+	/** For the settings: is the secret saved here, and for the host the settings point to? */
+	secretState(baseId: StorageSecretId, url: string): "saved" | "other-host" | "missing" {
+		if (!this.storedSecret(baseId, url)) return "missing";
+		const bound = this.app.secretStorage.getSecret(bindingId(this.keychainId(baseId)));
+		return checkBinding(bound, url) === "ok" ? "saved" : "other-host";
+	}
+
+	/**
+	 * Saves a storage secret typed on this device in this vault's keychain entry,
+	 * bound to the host it is for. Returns the keychain id (kept in the settings).
+	 */
+	saveSecret(baseId: StorageSecretId, value: string, url: string): string {
+		const id = this.keychainId(baseId);
+		this.app.secretStorage.setSecret(id, value);
 		const origin = originOf(url);
 		if (origin) this.app.secretStorage.setSecret(bindingId(id), origin);
+		this.markDeviceUsed();
+		return id;
 	}
 
-	/** Secrets saved by versions before 0.4.6 have no host yet: bind them to the configured one, once. */
-	private adoptSecretBindings(): void {
-		const s = this.settings;
-		for (const [id, url] of [
-			[S3_SECRET_ID, s.s3Endpoint],
-			[HTTP_SECRET_ID, s.httpUrl],
-		] as const) {
-			const storage = this.app.secretStorage;
-			if (storage.getSecret(id) && !storage.getSecret(bindingId(id))) this.bindSecret(id, url);
-		}
+	/** Remembers on this device that it worked with this vault's storage: the guide never opens on its own here again. */
+	markDeviceUsed(): void {
+		if (this.app.loadLocalStorage(DEVICE_USED_KEY) !== "1") this.app.saveLocalStorage(DEVICE_USED_KEY, "1");
 	}
 
-	/** The encryption key in this device's keychain, or null if there is none. */
+	/**
+	 * The encryption key in this device's keychain, or null if there is none. This
+	 * vault's own entry first; otherwise the entry of an older version, which may hold
+	 * the key (if it did not match the vault's fingerprint, it was not carried over).
+	 */
 	vaultKey(): Uint8Array<ArrayBuffer> | null {
-		const text = this.app.secretStorage.getSecret(E2E_KEY_ID);
+		const storage = this.app.secretStorage;
+		const text = storage.getSecret(this.keychainId(E2E_KEY_ID)) ?? storage.getSecret(E2E_KEY_ID);
 		return text ? importVaultKey(text) : null;
+	}
+
+	/** Keeps `key` as this vault's encryption key on this device. */
+	private storeVaultKey(key: Uint8Array<ArrayBuffer>): void {
+		this.app.secretStorage.setSecret(this.keychainId(E2E_KEY_ID), exportVaultKey(key));
+		this.markDeviceUsed();
 	}
 
 	/**
@@ -403,6 +455,17 @@ export default class KeyholePlugin extends Plugin {
 	keyMatches = false;
 
 	async refreshKeyState(): Promise<void> {
+		// A key kept by an older version (or under an earlier vault id) moves to this vault's entry if it fits.
+		await migrateVaultKey(
+			this.app.secretStorage,
+			this.settings.vaultId,
+			this.settings.e2eFingerprint,
+			async (text) => {
+				const key = importVaultKey(text);
+				return key ? keyFingerprint(key) : null;
+			},
+			this.previousVaultIds,
+		);
 		const key = this.vaultKey();
 		this.keyMatches = key !== null && this.settings.e2eFingerprint !== "" && (await keyFingerprint(key)) === this.settings.e2eFingerprint;
 	}
@@ -437,7 +500,7 @@ export default class KeyholePlugin extends Plugin {
 	 * another device before the settings arrived here.
 	 */
 	async setUpEncryption(key: Uint8Array<ArrayBuffer>): Promise<void> {
-		this.app.secretStorage.setSecret(E2E_KEY_ID, exportVaultKey(key));
+		this.storeVaultKey(key);
 		this.settings.e2eFingerprint = await keyFingerprint(key);
 		this.settings.e2eEnabled = true;
 		await this.saveData(this.settings);
@@ -458,7 +521,7 @@ export default class KeyholePlugin extends Plugin {
 			return "ok";
 		}
 		if ((await keyFingerprint(key)) !== this.settings.e2eFingerprint) return "other-key";
-		this.app.secretStorage.setSecret(E2E_KEY_ID, exportVaultKey(key));
+		this.storeVaultKey(key);
 		await this.refreshKeyState();
 		this.onSettingsChanged();
 		return "ok";
@@ -467,6 +530,7 @@ export default class KeyholePlugin extends Plugin {
 	/** Settings changed on disk, e.g. another device's settings arrived through sync. */
 	async onExternalSettingsChange(): Promise<void> {
 		await this.loadSettings();
+		this.rememberVaultId();
 		await this.refreshKeyState();
 		this.onSettingsChanged();
 	}
@@ -598,40 +662,42 @@ export default class KeyholePlugin extends Plugin {
 
 	/**
 	 * Offers the set-up guide once: the full one for a vault that has no storage yet,
-	 * the short one on a device that lacks the secret or the encryption key of a vault
-	 * set up elsewhere. "Once" is per vault for the full guide (a synced setting) and
-	 * per device for the short one. Returns true if a guide opened.
+	 * the short one on a truly new device that lacks the secret or the encryption key of
+	 * a vault set up elsewhere. A device that was set up before (it worked with the
+	 * storage, or holds a Keyhole secret or key) never gets the guide on its own; it is
+	 * told once what is missing instead (see setup-rules.ts). Returns true if a guide opened.
 	 */
 	private offerSetup(): boolean {
-		const seenHere = this.app.loadLocalStorage(SETUP_SEEN_KEY) === "1";
-		let mode: SetupMode;
-		if (!this.storageConfigured()) {
-			if (this.settings.setupDone || seenHere) return false;
-			mode = "full";
-		} else {
-			const secretMissing = !this.secretUsable();
-			const keyMissing = this.settings.e2eFingerprint !== "" && !this.keyMatches;
-			if ((!secretMissing && !keyMissing) || seenHere) {
-				if (!this.settings.setupDone) {
-					this.settings.setupDone = true;
-					void this.saveData(this.settings);
-				}
-				return false;
+		const storage = this.app.secretStorage;
+		const configured = this.storageConfigured();
+		const secretMissing = configured && !this.secretUsable();
+		const ids = [S3_SECRET_ID, HTTP_SECRET_ID, E2E_KEY_ID];
+		const offer = setupOffer({
+			storageConfigured: configured,
+			setupDone: this.settings.setupDone,
+			seenHere: this.app.loadLocalStorage(SETUP_SEEN_KEY) === "1",
+			secretMissing,
+			keyMissing: configured && this.settings.e2eFingerprint !== "" && !this.keyMatches,
+			usedHere: this.app.loadLocalStorage(DEVICE_USED_KEY) === "1" || ids.some((id) => storage.getSecret(this.keychainId(id))),
+			legacySecret: ids.some((id) => storage.getSecret(id)),
+		});
+		if (offer === "none") {
+			if (configured && !this.settings.setupDone) {
+				this.settings.setupDone = true;
+				void this.saveData(this.settings);
 			}
-			// A device that already has a storage secret was set up before (an update, a key still
-			// to add, a secret saved for another address): never open the guide on its own there.
-			// Say once what is missing instead.
-			if (this.app.secretStorage.getSecret(S3_SECRET_ID) || this.app.secretStorage.getSecret(HTTP_SECRET_ID)) {
-				const reason = secretMissing ? "secret" : "key";
-				const hinted = `${SETUP_HINT_KEY}-${reason}`;
-				if (this.app.loadLocalStorage(hinted) !== "1") {
-					this.app.saveLocalStorage(hinted, "1");
-					new Notice(t(secretMissing ? "setup.hint.secret" : "setup.hint.key"), 15000);
-				}
-				return false;
-			}
-			mode = "device";
+			return false;
 		}
+		if (offer === "hint-secret" || offer === "hint-key") {
+			const reason = offer === "hint-secret" ? "secret" : "key";
+			const hinted = `${SETUP_HINT_KEY}-${reason}`;
+			if (this.app.loadLocalStorage(hinted) !== "1") {
+				this.app.saveLocalStorage(hinted, "1");
+				new Notice(t(reason === "secret" ? "setup.hint.secret" : "setup.hint.key"), 15000);
+			}
+			return false;
+		}
+		const mode: SetupMode = offer;
 		this.app.saveLocalStorage(SETUP_SEEN_KEY, "1");
 		this.settings.setupDone = true;
 		// The guide asks about the toolbar itself.

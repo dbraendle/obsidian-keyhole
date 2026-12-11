@@ -1,6 +1,8 @@
 /**
- * Keychain entries Keyhole uses. The ids are fixed: settings (data.json) may be
- * synced or shared, so they must never decide which keychain entry is read.
+ * Keychain entries Keyhole uses. These are the base ids: since 0.12 every entry is
+ * stored per vault, as `<base id>-<vault id>` (see keychain.ts), because phones share
+ * one keychain between all vaults. Versions before used the base ids as they are;
+ * those entries are only read to carry them over.
  *
  * Every secret is bound to the host it was saved for. The storage URL lives in
  * the settings; without the binding, whoever can change the settings could point
@@ -10,6 +12,9 @@ export const S3_SECRET_ID = "keyhole-s3-secret";
 export const HTTP_SECRET_ID = "keyhole-server-secret";
 /** The vault's end-to-end encryption key (as text, see e2e/format.ts). */
 export const E2E_KEY_ID = "keyhole-e2e-key";
+
+/** The base id of a storage secret. */
+export type StorageSecretId = typeof S3_SECRET_ID | typeof HTTP_SECRET_ID;
 
 export function bindingId(secretId: string): string {
 	return `${secretId}-host`;
