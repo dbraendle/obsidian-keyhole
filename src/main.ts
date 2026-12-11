@@ -35,7 +35,14 @@ export default class KeyholePlugin extends Plugin {
 	readonly healer = new TrashHealer(
 		() => this.getBackend(),
 		() => this.settings.keyPrefix,
+		() => Date.now(),
+		() => this.maxDeviceCopyBytes(),
 	);
+
+	/** Phones run out of memory copying large files through themselves; desktops do not. */
+	maxDeviceCopyBytes(): number {
+		return Platform.isMobile ? 100 * MB : Number.POSITIVE_INFINITY;
+	}
 	private backend: StorageBackend | null = null;
 	private cache!: FileCache;
 	private resolver!: Resolver;
@@ -90,6 +97,8 @@ export default class KeyholePlugin extends Plugin {
 			uploader,
 			canEncrypt: () => this.settings.e2eEnabled && this.keyMatches,
 			healer: this.healer,
+			saveSettings: () => this.saveSettings(),
+			maxDeviceCopyBytes: () => this.maxDeviceCopyBytes(),
 		});
 		this.openOverview = () =>
 			new OverviewModal({

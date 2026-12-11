@@ -12,7 +12,7 @@ import type { KeyholeSettings } from "./settings";
 import type { StorageBackend } from "./storage/backend";
 import { messageOf } from "./render";
 import { prepareImage } from "./image";
-import { contentId, ContentIndex, pointerId, renditionOf, type Preparation } from "./dedup";
+import { contentId, ContentIndex, exists, pointerId, renditionOf, type Preparation } from "./dedup";
 import { t } from "./i18n";
 
 export interface UploadContext {
@@ -160,7 +160,8 @@ export class Uploader {
 		const large = file.size > MULTIPART_THRESHOLD_BYTES && backend.putLarge !== undefined;
 		const hash = await hashOf(file, large);
 		const date = new Date();
-		// Named after the file as it was picked (plus how it was prepared), see contentId.
+		// The pointer is named after the file as it was picked (plus how it was prepared), see
+		// contentId. The key itself stays named after the bytes that go up: one key, one content.
 		const prepared = file !== original;
 		const id = await contentId(
 			prepared ? await hashOf(original, original.size > MULTIPART_THRESHOLD_BYTES) : hash,
@@ -172,9 +173,10 @@ export class Uploader {
 			const existing = await this.index.find(pointer, vaultKey);
 			// Rewriting the pointer marks the file as used again, so clean-up leaves it alone for a
 			// while. If that fails, the file is not protected: upload it instead of linking it.
-			if (existing && (await this.index.remember(pointer, existing, vaultKey))) {
+			// Checking once more afterwards narrows the window in which another device removes it.
+			if (existing && (await this.index.remember(pointer, existing, vaultKey)) && (await exists(backend, existing).catch(() => false))) {
 				const ref: KeyholeRef = vaultKey ? { alias: settings.alias, key: existing, name: safeName } : { alias: settings.alias, key: existing };
-				await this.ctx.resolver.prime(ref, file);
+				// Not primed with this device's bytes: the stored file may be another device's encoding.
 				return { ref, name, bytes: file.size, originalBytes: original.size };
 			}
 		}
@@ -192,7 +194,7 @@ export class Uploader {
 			source = encryptedSource(await createEncryptor(vaultKey), file);
 			contentType = "application/octet-stream";
 		} else {
-			ref = { alias: settings.alias, key: buildKey({ prefix: settings.keyPrefix, date, hash: id, fileName: safeName }) };
+			ref = { alias: settings.alias, key: buildKey({ prefix: settings.keyPrefix, date, hash, fileName: safeName }) };
 			contentType = file.type || mimeOf(ref.key);
 		}
 

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { copyObject, copySource } from "../src/storage/s3-copy";
 import type { SendRequest } from "../src/storage/multipart";
-import { listTrash, moveToTrash, parseTrashKey, planTrash, relocate, trashEntries, trashKey, trashPrefixFor, TrashHealer, type TrashEntry } from "../src/trash";
+import { listTrash, moveToTrash, parseTrashKey, planTrash, relocate, TooLargeToCopyError, trashEntries, trashKey, trashPrefixFor, TrashHealer, type TrashEntry } from "../src/trash";
 import { bytes, MemoryBackend } from "./memory-backend";
 
 const NOW = Date.parse("2026-12-11T15:00:00Z");
+const DAY_MS = 24 * 3600 * 1000;
 const KEY = "2026/11/0123456789abcdef-photo.jpg";
 
 describe("trash keys", () => {
@@ -102,6 +103,58 @@ describe("relocating", () => {
 	});
 });
 
+describe("occupied targets (Codex review)", () => {
+	it("copying through the device never replaces a file at the target", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(KEY, bytes("mine"));
+		await backend.put("elsewhere.jpg", bytes("other"));
+		await expect(relocate(backend, KEY, "elsewhere.jpg", "move")).rejects.toMatchObject({ status: 409 });
+		expect(backend.text(KEY)).toBe("mine");
+		expect(backend.text("elsewhere.jpg")).toBe("other");
+	});
+
+	it("puts another version of the same key into a second folder for the day", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(`trash/2026-12-11/${KEY}`, bytes("first version"));
+		await backend.put(KEY, bytes("second version"));
+		await moveToTrash(backend, KEY, "", NOW);
+		expect(backend.text(`trash/2026-12-11/${KEY}`)).toBe("first version");
+		expect(backend.text(`trash/2026-12-11.2/${KEY}`)).toBe("second version");
+		expect(parseTrashKey({ key: `trash/2026-12-11.2/${KEY}`, size: 1, lastModified: 0 }, "")?.original).toBe(KEY);
+	});
+
+	it("restoring onto a file that is back already changes nothing and counts as done", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(`trash/2026-12-01/${KEY}`, bytes("trash copy"));
+		const healer = new TrashHealer(() => backend, () => "", () => NOW);
+		await backend.put(KEY, bytes("back already"));
+		expect(await healer.restore(KEY)).toBe(true);
+		expect(backend.text(KEY)).toBe("back already");
+	});
+
+	it("refuses to copy a large file through the device", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(KEY, new ArrayBuffer(2000));
+		await expect(moveToTrash(backend, KEY, "", NOW, 1000)).rejects.toBeInstanceOf(TooLargeToCopyError);
+		expect(backend.objects.has(KEY)).toBe(true);
+	});
+
+	it("shares one restore when two players ask for the same file at once", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(`trash/2026-12-01/${KEY}`, bytes("photo"));
+		let moves = 0;
+		backend.move = async (from, to) => {
+			moves++;
+			await backend.put(to, await backend.get(from));
+			await backend.delete(from);
+			return true;
+		};
+		const healer = new TrashHealer(() => backend, () => "", () => NOW);
+		expect(await Promise.all([healer.restore(KEY), healer.restore(KEY)])).toEqual([true, true]);
+		expect(moves).toBe(1);
+	});
+});
+
 describe("self-healing", () => {
 	it("brings the most recent copy back, also from the trash of an older prefix", async () => {
 		const backend = new MemoryBackend();
@@ -120,7 +173,7 @@ describe("self-healing", () => {
 		let lists = 0;
 		const list = backend.list.bind(backend);
 		backend.list = async (prefix) => {
-			lists++;
+			if (prefix.endsWith("trash/")) lists++;
 			return list(prefix);
 		};
 		let now = NOW;
@@ -163,7 +216,7 @@ describe("emptying", () => {
 		expect(planTrash([recent], new Set(), none, NOW, 0).remove).toEqual([recent]);
 	});
 
-	it("removes leftovers of files that are back, but not on the same day, and keeps differing copies", () => {
+	it("lets leftovers of files that are back age out, keeps differing copies automatically, removes them by hand", () => {
 		const leftover = entry(KEY, "2026-12-01", 5);
 		const today = entry(KEY, "2026-12-11", 5);
 		const truncated = entry("2026/11/fedcba9876543210-video.mp4", "2026-11-01", 3);
@@ -171,10 +224,22 @@ describe("emptying", () => {
 			[KEY, 5],
 			["2026/11/fedcba9876543210-video.mp4", 9],
 		]);
-		const plan = planTrash([leftover, today, truncated], new Set([KEY]), inPlace, NOW, 0);
-		expect(plan.remove).toEqual([leftover]);
-		expect(plan.restore).toEqual([]);
-		expect(plan.conflicts).toEqual([truncated]);
+		const auto = planTrash([leftover, today, truncated], new Set([KEY]), inPlace, NOW, 30);
+		expect(auto.remove).toEqual([]);
+		expect(auto.restore).toEqual([]);
+		expect(auto.conflicts).toEqual([truncated]);
+		const byHand = planTrash([leftover, today, truncated], new Set([KEY]), inPlace, NOW, 0);
+		expect(byHand.remove).toEqual([leftover, today, truncated]);
+		expect(byHand.conflicts).toEqual([]);
+	});
+
+	it("counts the age from the end of the day, or from the storage's date if later", () => {
+		const day = entry("2026/01/1111111111111111-a.jpg", "2026-11-11");
+		// 30 days after midnight, but not 30 days after the end of that day.
+		expect(planTrash([day], new Set(), none, Date.parse("2026-12-11T12:00:00Z"), 30).remove).toEqual([]);
+		// A device with a wrong clock filed it under a day long past; the storage knows better.
+		const skewed = { ...entry("2026/01/2222222222222222-b.jpg", "2001-01-01"), lastModified: NOW - DAY_MS };
+		expect(planTrash([skewed], new Set(), none, NOW, 30).remove).toEqual([]);
 	});
 
 	it("restores only the newest copy of a linked file; older same-size copies age out", () => {

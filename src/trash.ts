@@ -17,14 +17,15 @@
  * device) and leaves the trash copy: a delete that arrives late could otherwise remove the
  * copy another device has just put into the trash again. Emptying removes such leftovers.
  */
+import { exists } from "./dedup";
 import { isValidKey, normalizePrefix } from "./link";
 import { mimeOf } from "./mime";
 import type { StorageBackend, StoredObject } from "./storage/backend";
 
-const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})\/(.+)$/;
+// A day, optionally with ".2", ".3" … when another version of the same key was trashed that day.
+const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})(?:\.\d{1,2})?\/(.+)$/;
+const MAX_SAME_DAY = 9;
 const DAY_MS = 24 * 3600 * 1000;
-/** Leftover copies of files that are back in place are only removed after this long (clock skew, same-day races). */
-const LEFTOVER_DAYS = 2;
 /** How long "not in the trash" and a trash listing are remembered by the self-healing. */
 const MISS_TTL_MS = 5 * 60 * 1000;
 const LISTING_TTL_MS = 60 * 1000;
@@ -49,8 +50,16 @@ export function trashPrefixFor(key: string, fallback: string): string {
 	return m ? (m[1] ?? "") : normalizePrefix(fallback);
 }
 
-export function trashKey(key: string, prefix: string, now: number): string {
-	return `${trashPrefixFor(key, prefix)}trash/${isoDay(now)}/${key}`;
+export function trashKey(key: string, prefix: string, now: number, attempt = 1): string {
+	return `${trashPrefixFor(key, prefix)}trash/${isoDay(now)}${attempt > 1 ? `.${attempt}` : ""}/${key}`;
+}
+
+/** Copying a file this large through the device is refused (phones run out of memory). */
+export class TooLargeToCopyError extends Error {
+	constructor(readonly bytes: number) {
+		super(`File too large to copy through this device (${bytes} bytes)`);
+		this.name = "TooLargeToCopyError";
+	}
 }
 
 /** The trash entry for a stored object, or null if it is not in this vault's trash. */
@@ -72,16 +81,47 @@ export function trashEntries(objects: StoredObject[], prefix: string): TrashEntr
  * The source is only removed once the target is in place. An occupied target is never
  * replaced: the backends report it as a conflict (409) unless it holds the same file.
  */
-export async function relocate(backend: StorageBackend, from: string, to: string, mode: "move" | "copy"): Promise<void> {
+export async function relocate(
+	backend: StorageBackend,
+	from: string,
+	to: string,
+	mode: "move" | "copy",
+	maxDeviceCopyBytes = Number.POSITIVE_INFINITY,
+): Promise<void> {
 	if (mode === "copy" && backend.copy && (await backend.copy(from, to))) return;
 	// An atomic move is fine for both: there is no moment with two copies or none.
 	if (backend.move && (await backend.move(from, to))) return;
-	if (!(backend.copy && (await backend.copy(from, to)))) await backend.put(to, await backend.get(from), mimeOf(from));
+	if (!(backend.copy && (await backend.copy(from, to)))) {
+		// A plain PUT would replace whatever is at the target: check first.
+		if (await exists(backend, to)) throw Object.assign(new Error("Another file is already at the target"), { status: 409 });
+		if (Number.isFinite(maxDeviceCopyBytes)) {
+			const size = (await backend.list(from)).find((o) => o.key === from)?.size ?? 0;
+			if (size > maxDeviceCopyBytes) throw new TooLargeToCopyError(size);
+		}
+		await backend.put(to, await backend.get(from), mimeOf(from));
+	}
 	if (mode === "move") await backend.delete(from);
 }
 
-export async function moveToTrash(backend: StorageBackend, key: string, prefix: string, now = Date.now()): Promise<void> {
-	await relocate(backend, key, trashKey(key, prefix, now), "move");
+/**
+ * Moves a file to today's trash folder. If another version of the same key went to the
+ * trash today already (the storage reports a conflict), it goes to "<day>.2", "<day>.3" …
+ */
+export async function moveToTrash(
+	backend: StorageBackend,
+	key: string,
+	prefix: string,
+	now = Date.now(),
+	maxDeviceCopyBytes = Number.POSITIVE_INFINITY,
+): Promise<void> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await relocate(backend, key, trashKey(key, prefix, now, attempt), "move", maxDeviceCopyBytes);
+			return;
+		} catch (err) {
+			if ((err as { status?: number }).status !== 409 || attempt >= MAX_SAME_DAY) throw err;
+		}
+	}
 }
 
 export async function listTrash(backend: StorageBackend, prefix: string): Promise<TrashEntry[]> {
@@ -102,17 +142,33 @@ export async function listTrash(backend: StorageBackend, prefix: string): Promis
 export class TrashHealer {
 	private readonly listings = new Map<string, { at: number; entries: Promise<TrashEntry[]> }>();
 	private readonly misses = new Map<string, number>();
+	private readonly running = new Map<string, Promise<boolean>>();
 
 	constructor(
 		private readonly backend: () => StorageBackend,
 		private readonly prefix: () => string,
 		private readonly now: () => number = () => Date.now(),
+		private readonly maxDeviceCopyBytes: () => number = () => Number.POSITIVE_INFINITY,
 	) {}
 
-	/** Brings the newest trash copy of `key` back. Resolves to false if there is none. */
-	async restore(key: string): Promise<boolean> {
+	/**
+	 * Makes sure `key` is in place: true if it is (already, or brought back from the trash),
+	 * false if it is in neither place. Two requests for the same key share one restore.
+	 */
+	restore(key: string): Promise<boolean> {
+		const running = this.running.get(key);
+		if (running) return running;
+		const run = this.restoreOnce(key).finally(() => this.running.delete(key));
+		this.running.set(key, run);
+		return run;
+	}
+
+	private async restoreOnce(key: string): Promise<boolean> {
 		const missedAt = this.misses.get(key);
 		if (missedAt !== undefined && this.now() - missedAt < MISS_TTL_MS) return false;
+		// Another device (or a request a moment ago) may have brought it back already; and a
+		// media element that fails for another reason must not copy anything.
+		if (await exists(this.backend(), key)) return true;
 		const prefixes = [...new Set([trashPrefixFor(key, this.prefix()), normalizePrefix(this.prefix())])];
 		let found: TrashEntry | undefined;
 		for (const prefix of prefixes) {
@@ -124,7 +180,13 @@ export class TrashHealer {
 			this.misses.set(key, this.now());
 			return false;
 		}
-		await relocate(this.backend(), found.key, key, "copy");
+		try {
+			await relocate(this.backend(), found.key, key, "copy", this.maxDeviceCopyBytes());
+		} catch (err) {
+			// Someone may have brought it back in the meantime (409: it is in place; 404 or 403:
+			// our trash copy was moved by another restore). Whatever the error: is it there now?
+			if (!(await exists(this.backend(), key).catch(() => false))) throw err;
+		}
 		this.forget();
 		return true;
 	}
@@ -150,7 +212,7 @@ export interface TrashPlan {
 	restore: TrashEntry[];
 	/** Delete for good: old enough and not linked, or a leftover of a file that is back in place. */
 	remove: TrashEntry[];
-	/** The file is in place but differs from this copy (size): keep both, tell the user. */
+	/** The file is in place but differs from this copy (size): kept automatically; emptying by hand removes it. */
 	conflicts: TrashEntry[];
 }
 
@@ -161,7 +223,13 @@ export interface TrashPlan {
  */
 export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlace: Map<string, number>, now: number, minDays: number): TrashPlan {
 	const plan: TrashPlan = { restore: [], remove: [], conflicts: [] };
-	const age = (e: TrashEntry) => now - e.trashedAt;
+	// Counted from the end of the day in the key (the time of day is not recorded), or from the
+	// storage's date if that is later: a device with a wrong clock (a day long past) must not
+	// make a fresh entry look old. WebDAV keeps old dates on MOVE, so its date never makes an
+	// entry look younger than its day either.
+	const age = (e: TrashEntry) => now - Math.max(e.trashedAt + DAY_MS, e.lastModified);
+	// By hand (0 days) means everything, whatever the clocks say.
+	const old = (e: TrashEntry) => minDays === 0 || age(e) >= minDays * DAY_MS;
 	const newest = new Map<string, TrashEntry>();
 	for (const e of entries) {
 		const seen = newest.get(e.original);
@@ -170,15 +238,17 @@ export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlac
 	for (const e of entries) {
 		const size = inPlace.get(e.original);
 		if (size !== undefined) {
-			// The file is back in place. The same file here is a leftover; anything else is kept.
-			if (e.size !== size) plan.conflicts.push(e);
-			else if (age(e) >= LEFTOVER_DAYS * DAY_MS) plan.remove.push(e);
+			// The file is back in place. A copy of the same size is a leftover (one key, one content)
+			// and ages out like anything else; a different one is kept unless emptied by hand.
+			if (e.size !== size) (minDays === 0 ? plan.remove : plan.conflicts).push(e);
+			else if (old(e)) plan.remove.push(e);
 		} else if (referenced.has(e.original) && newest.get(e.original) === e) {
 			plan.restore.push(e);
-		} else if (age(e) >= minDays * DAY_MS && !referenced.has(e.original)) {
+		} else if (old(e) && !referenced.has(e.original)) {
 			plan.remove.push(e);
-		} else if (referenced.has(e.original) && age(e) >= Math.max(minDays, LEFTOVER_DAYS) * DAY_MS && e.size === newest.get(e.original)?.size) {
-			// An older copy of a linked file that goes back: the same file, it ages out.
+		} else if (referenced.has(e.original) && old(e) && e.size === newest.get(e.original)?.size) {
+			// An older copy of a linked file that goes back: the same file, it ages out
+			// (but only once the newest copy is really back, see FileActions.emptyTrash).
 			plan.remove.push(e);
 		}
 	}

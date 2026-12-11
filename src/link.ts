@@ -86,6 +86,24 @@ export function parseUrl(url: string | null | undefined): KeyholeRef | null {
 	return { alias, key };
 }
 
+const LOOSE_URL_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>\\|,`]+/gi;
+
+/**
+ * Every key a text links to, in any form: Markdown links, bare URLs in sentences, canvas
+ * text, JSON (escaped slashes), HTML. Generous on purpose: it decides what may be deleted
+ * for good, so a URL followed by a full stop counts both with and without it.
+ */
+export function keysLinkedIn(text: string): string[] {
+	const out = new Set<string>();
+	for (const m of text.replace(/\\\//g, "/").matchAll(LOOSE_URL_RE)) {
+		for (const candidate of [m[0], m[0].replace(/[.:;!?]+$/, "")]) {
+			const ref = parseUrl(candidate);
+			if (ref) out.add(ref.key);
+		}
+	}
+	return [...out];
+}
+
 /** Lower-case extension without the dot, or "" if there is none. */
 export function extensionOf(name: string): string {
 	const base = name.split("/").pop() ?? "";
@@ -119,9 +137,9 @@ export interface KeyParts {
 }
 
 /**
- * Object keys are content-addressed: `{prefix}{yyyy}/{mm}/{hash16}-{name}`, with the
- * content id of the file as it was picked (see dedup.ts). The same file maps to the same
- * key within a month; across months the pointers in dedup.ts find it.
+ * Object keys are content-addressed: `{prefix}{yyyy}/{mm}/{hash16}-{name}`, with the hash of
+ * the bytes that go up. One key always holds one content, so a key is never overwritten with
+ * different bytes. Across months, names and devices the pointers in dedup.ts find a file.
  */
 export function buildKey(parts: KeyParts): string {
 	const yyyy = String(parts.date.getUTCFullYear());

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	ContentIndex,
 	contentId,
+	danglingPointers,
 	dropPointers,
 	encodePointer,
 	exists,
@@ -11,6 +12,7 @@ import {
 	pointerKey,
 	recentlyUsedKeys,
 	renditionOf,
+	tagOf,
 } from "../src/dedup";
 import { generateVaultKey } from "../src/e2e/format";
 import { MemoryBackend } from "./memory-backend";
@@ -46,14 +48,18 @@ describe("pointers", () => {
 		const keyed = await pointerId(ORIGINAL, key);
 		expect(keyed).toMatch(/^[0-9a-f]{32}$/);
 		expect(await pointerId(ORIGINAL, generateVaultKey())).not.toBe(keyed);
-		expect(pointerKey("/vault//", ORIGINAL)).toBe(`vault/index/${ORIGINAL}`);
+		expect(pointerKey("/vault//", ORIGINAL, "vault/2026/11/0123456789abcdef-photo.jpg")).toBe(`vault/index/${ORIGINAL}-0123456789abcdef`);
+		expect(tagOf("vault/2026/11/0123456789abcdef0123456789abcdef.khe")).toBe("0123456789abcdef");
+		expect(tagOf("notes/readme.txt")).toBeNull();
 	});
 
 	it("are told apart from uploads and other files", () => {
-		expect(isPointerKey(`index/${ORIGINAL}`, "")).toBe(true);
-		expect(isPointerKey(`vault/index/${"0".repeat(32)}`, "vault/")).toBe(true);
-		expect(isPointerKey(`other/index/${ORIGINAL}`, "")).toBe(false);
-		expect(isPointerKey(`index/${"0".repeat(40)}`, "")).toBe(false);
+		const tag = "a".repeat(16);
+		expect(isPointerKey(`index/${ORIGINAL}-${tag}`, "")).toBe(true);
+		expect(isPointerKey(`vault/index/${"0".repeat(32)}-${tag}`, "vault/")).toBe(true);
+		expect(isPointerKey(`index/${ORIGINAL}`, "")).toBe(false);
+		expect(isPointerKey(`other/index/${ORIGINAL}-${tag}`, "")).toBe(false);
+		expect(isPointerKey(`index/${"0".repeat(40)}-${tag}`, "")).toBe(false);
 		expect(isPointerKey("2026/11/0123456789abcdef-photo.jpg", "")).toBe(false);
 	});
 
@@ -107,7 +113,7 @@ describe("ContentIndex", () => {
 		const index = new ContentIndex(() => backend, () => "vault/");
 		for (const other of ["keyhole-connection-test.txt", `vault/index/${ORIGINAL}`, "other/2026/11/abababababababab-photo.jpg"]) {
 			await backend.put(other, new ArrayBuffer(1));
-			await backend.put(pointerKey("vault/", ORIGINAL), new TextEncoder().encode(encodePointer(other)).buffer);
+			await backend.put(pointerKey("vault/", ORIGINAL, other), new TextEncoder().encode(encodePointer(other)).buffer);
 			expect(await index.find(ORIGINAL, null), other).toBeNull();
 		}
 	});
@@ -125,9 +131,9 @@ describe("ContentIndex", () => {
 		expect(await index.find(id, key)).toBe(mine);
 		// The storage points the pointer at another of the vault's files: refused.
 		const forged = new TextEncoder().encode(
-			new TextDecoder().decode(await backend.get(pointerKey("vault/", id))).replace(mine, other),
+			new TextDecoder().decode(await backend.get(pointerKey("vault/", id, mine))).replace(mine, other),
 		);
-		await backend.put(pointerKey("vault/", id), forged.buffer);
+		await backend.put(pointerKey("vault/", id, mine), forged.buffer);
 		expect(await index.find(id, key)).toBeNull();
 		// Another vault key cannot use the pointer either.
 		await index.remember(id, mine, key);
@@ -191,9 +197,27 @@ describe("together with the trash", () => {
 		await index.remember(ORIGINAL, key, null);
 		await index.remember(sameStart, "vault/2026/12/abababababababab-other.jpg", null);
 		await dropPointers(backend, key, ["vault/"]);
-		expect(backend.objects.has(pointerKey("vault/", ORIGINAL))).toBe(false);
-		expect(backend.objects.has(pointerKey("vault/", sameStart))).toBe(true);
-		// Encrypted keys have no plain pointers; nothing is touched.
-		await expect(dropPointers(backend, "vault/2026/11/0123456789abcdef0123456789abcdef.khe", ["vault/"])).resolves.toBeUndefined();
+		expect(backend.objects.has(pointerKey("vault/", ORIGINAL, key))).toBe(false);
+		expect(backend.objects.has(pointerKey("vault/", sameStart, "vault/2026/12/abababababababab-other.jpg"))).toBe(true);
+		await expect(dropPointers(backend, "notes/readme.txt", ["vault/"])).resolves.toEqual([]);
+	});
+
+	it("finds pointers that lead nowhere from a listing alone", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "");
+		await backend.put(target, new ArrayBuffer(1));
+		await backend.put(`trash/2026-12-11/2026/10/cdcdcdcdcdcdcdcd-old.jpg`, new ArrayBuffer(1));
+		await index.remember(ORIGINAL, target, null);
+		await index.remember("1".repeat(64), "2026/10/cdcdcdcdcdcdcdcd-old.jpg", null);
+		await index.remember("2".repeat(64), "2026/09/efefefefefefefef-gone.jpg", null);
+		expect(danglingPointers(await backend.list(""), "", [])).toEqual([pointerKey("", "2".repeat(64), "2026/09/efefefefefefefef-gone.jpg")]);
+	});
+
+	it("refuses a pointer whose name does not match its target", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "");
+		await backend.put(target, new ArrayBuffer(1));
+		await backend.put(`index/${ORIGINAL}-${"f".repeat(16)}`, new TextEncoder().encode(encodePointer(target)).buffer);
+		expect(await index.find(ORIGINAL, null)).toBeNull();
 	});
 });

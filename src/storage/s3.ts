@@ -118,11 +118,23 @@ export class S3Backend implements StorageBackend {
 		return out;
 	}
 
+	/** Copies on the storage, never over an existing object (409 if something is there). */
 	async copy(from: string, to: string): Promise<boolean> {
 		const what = t("storage.moveFailed");
+		const conflict = () => new StorageError(t("storage.moveConflict"), 409);
+		// Checked first for storages that ignore the condition below.
+		if ((await this.list(to)).some((o) => o.key === to)) throw conflict();
+		const send = (request: Parameters<typeof http>[0]) => http(request, what);
 		try {
-			await copyObject((request) => http(request, what), this.creds, this.config.bucket.trim(), from, this.objectUrl(to));
+			await copyObject(send, this.creds, this.config.bucket.trim(), from, this.objectUrl(to), true);
 		} catch (err) {
+			const status = err instanceof StorageError ? err.status : undefined;
+			if (status === 412) throw conflict();
+			if (status === 501) {
+				// A storage that rejects the condition instead of ignoring it.
+				await copyObject(send, this.creds, this.config.bucket.trim(), from, this.objectUrl(to));
+				return true;
+			}
 			if (err instanceof StorageError) throw err;
 			throw new StorageError(`${what}: ${err instanceof Error ? err.message : t("error.unknown")}`);
 		}

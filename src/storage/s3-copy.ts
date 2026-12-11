@@ -13,8 +13,14 @@ export function copySource(bucket: string, key: string): string {
 	return `/${encodeURIComponent(bucket)}/${key.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-export async function copyObject(send: Send, creds: Credentials, bucket: string, fromKey: string, toUrl: URL): Promise<void> {
-	const headers = { "x-amz-copy-source": copySource(bucket, fromKey) };
+/**
+ * `onlyIfAbsent` sends `If-None-Match: *`, so the storage refuses (412) instead of replacing
+ * an existing target. AWS supports it since October 2025; storages that do not may ignore it,
+ * so callers check the target first as well.
+ */
+export async function copyObject(send: Send, creds: Credentials, bucket: string, fromKey: string, toUrl: URL, onlyIfAbsent = false): Promise<void> {
+	const headers: Record<string, string> = { "x-amz-copy-source": copySource(bucket, fromKey) };
+	if (onlyIfAbsent) headers["if-none-match"] = "*";
 	const res = await send({
 		url: toUrl.toString(),
 		method: "PUT",

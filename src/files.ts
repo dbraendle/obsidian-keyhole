@@ -1,6 +1,6 @@
 import { Menu, Modal, Notice, Setting, TFile, type App } from "obsidian";
 import { t } from "./i18n";
-import { displayName, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
+import { displayName, keysLinkedIn, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
 import { findUrls, formatBytes, rewriteUrls } from "./migrate-rules";
 import { mimeOf } from "./mime";
 import type { Uploader } from "./upload";
@@ -9,8 +9,8 @@ import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
-import { dropPointers, recentlyUsedKeys } from "./dedup";
-import { listTrash, moveToTrash, planTrash, relocate, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
+import { danglingPointers, dropPointers, exists, recentlyUsedKeys } from "./dedup";
+import { listTrash, moveToTrash, planTrash, relocate, TooLargeToCopyError, trashEntries, trashPrefixFor, type TrashEntry, type TrashHealer } from "./trash";
 
 export interface FilesContext {
 	app: App;
@@ -23,6 +23,9 @@ export interface FilesContext {
 	canEncrypt: () => boolean;
 	/** Brings missing files back from the trash; told to forget its caches when the trash changes. */
 	healer: TrashHealer;
+	saveSettings: () => Promise<void>;
+	/** Copying a file through this device is refused above this size (phones). */
+	maxDeviceCopyBytes: () => number;
 }
 
 /** Files uploaded more recently than this are never offered for clean-up: other devices may not have synced the notes that use them yet. */
@@ -34,7 +37,7 @@ export function graceCutoff(now: number): number {
 }
 
 /** Files whose text may hold Keyhole links: clean-up and emptying the trash look into all of them. */
-const LINKING_EXTENSIONS = new Set(["md", "canvas", "txt", "excalidraw", "html", "htm", "json", "base"]);
+const LINKING_EXTENSIONS = new Set(["md", "canvas", "txt", "excalidraw", "html", "htm", "json", "base", "csv", "tsv"]);
 
 /** Everything you can do with a single Keyhole file: open, copy, download, bring back, delete – plus note- and vault-wide actions. */
 export class FileActions {
@@ -181,7 +184,7 @@ export class FileActions {
 			(others.length
 				? ` ${t(trash ? "files.delete.othersTrash" : "files.delete.others", { count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })}`
 				: "");
-		new ConfirmModal(this.ctx.app, t("files.delete.title"), text, t("files.delete.confirm"), async () => {
+		new ConfirmModal(this.ctx.app, t(trash ? "files.delete.trashTitle" : "files.delete.title"), text, t(trash ? "cleanup.confirm.trash" : "files.delete.confirm"), async () => {
 			try {
 				await this.removeFromStorage(ref.key);
 				await this.ctx.resolver.invalidate(ref);
@@ -202,53 +205,106 @@ export class FileActions {
 	/** Moves a file to the trash, or deletes it right away if the trash is turned off. */
 	async removeFromStorage(key: string): Promise<void> {
 		const settings = this.ctx.settings();
-		if (settings.trashEnabled) {
-			// The pointer stays while the file is in the trash: a new upload of it brings it back.
-			await moveToTrash(this.ctx.backend(), key, normalizePrefix(settings.keyPrefix));
-		} else {
-			await this.ctx.backend().delete(key);
-			await dropPointers(this.ctx.backend(), key, [settings.keyPrefix]);
+		const backend = this.ctx.backend();
+		try {
+			if (settings.trashEnabled) {
+				// The pointer stays while the file is in the trash: a new upload of it brings it back.
+				await moveToTrash(backend, key, normalizePrefix(settings.keyPrefix), Date.now(), this.ctx.maxDeviceCopyBytes());
+				await this.rememberTrashPrefix(key);
+			} else {
+				await backend.delete(key);
+				await dropPointers(backend, key, [settings.keyPrefix, trashPrefixFor(key, settings.keyPrefix)]);
+			}
+		} catch (err) {
+			// Already gone (another device removed it, or the answer to an earlier try was lost): done.
+			// Servers report that differently (404, rclone 403), so ask whether it is still there.
+			if (await exists(backend, key).catch(() => true)) {
+				throw err instanceof TooLargeToCopyError ? new Error(t("trash.tooLarge", { size: formatBytes(err.bytes) }), { cause: err }) : err;
+			}
+		} finally {
+			this.ctx.healer.forget();
 		}
-		this.ctx.healer.forget();
+	}
+
+	/** Remembers trash folders under other prefixes than the current one, so emptying finds them. */
+	private async rememberTrashPrefix(key: string): Promise<void> {
+		const settings = this.ctx.settings();
+		const prefix = trashPrefixFor(key, settings.keyPrefix);
+		if (prefix === normalizePrefix(settings.keyPrefix) || settings.trashPrefixes.includes(prefix)) return;
+		settings.trashPrefixes.push(prefix);
+		await this.ctx.saveSettings();
+	}
+
+	/** Every prefix with a trash folder of this vault: the current one and earlier ones. */
+	private trashPrefixes(): string[] {
+		const settings = this.ctx.settings();
+		return [...new Set([normalizePrefix(settings.keyPrefix), ...settings.trashPrefixes.map(normalizePrefix)])];
 	}
 
 	/** What is in this vault's trash. */
 	async trashContents(): Promise<TrashEntry[]> {
-		return listTrash(this.ctx.backend(), normalizePrefix(this.ctx.settings().keyPrefix));
+		const out: TrashEntry[] = [];
+		for (const prefix of this.trashPrefixes()) out.push(...(await listTrash(this.ctx.backend(), prefix)));
+		return out;
 	}
 
 	/**
-	 * Deletes files from the trash for good: those older than `minDays` (0: all). Files a note
-	 * in this vault still links are put back instead, and copies whose file is back in place
-	 * but differs are kept. Failures are collected, not thrown.
+	 * Deletes files from the trash for good: those older than `minDays` (0: all). Files that
+	 * anything in this vault links are put back instead, and copies whose file is back in place
+	 * but differs are kept (unless emptied by hand). Failures are collected, not thrown.
 	 */
 	async emptyTrash(minDays: number): Promise<{ removed: number; restored: number; failed: string[] }> {
 		const backend = this.ctx.backend();
-		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
-		const [objects, referenced] = await Promise.all([this.listOrNothing(prefix), this.referencedKeys()]);
-		const entries = trashEntries(objects, prefix);
-		const inTrash = new Set(entries.map((e) => e.key));
-		const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.size]));
-		const plan = planTrash(entries, referenced, inPlace, Date.now(), minDays);
-		const failed = plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`);
+		const failed: string[] = [];
 		let restored = 0;
 		let removed = 0;
-		for (const e of plan.restore) {
-			try {
-				await relocate(backend, e.key, e.original, "copy");
-				restored++;
-			} catch (err) {
-				failed.push(`${e.original} (${messageOf(err)})`);
+		const referenced = await this.referencedKeys();
+		for (const prefix of this.trashPrefixes()) {
+			const objects = await this.listOrNothing(prefix);
+			const entries = trashEntries(objects, prefix);
+			const inTrash = new Set(entries.map((e) => e.key));
+			const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.size]));
+			const plan = planTrash(entries, referenced, inPlace, Date.now(), minDays);
+			failed.push(...plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`));
+
+			const notBack = new Set<string>();
+			for (const e of plan.restore) {
+				try {
+					await relocate(backend, e.key, e.original, "copy", this.ctx.maxDeviceCopyBytes());
+					restored++;
+				} catch (err) {
+					// 409: something is in place already, which is all a restore wants.
+					if ((err as { status?: number }).status === 409) continue;
+					notBack.add(e.original);
+					failed.push(`${e.original} (${messageOf(err)})`);
+				}
 			}
-		}
-		for (const e of plan.remove) {
-			try {
-				await backend.delete(e.key);
-				// Gone for good (not just a leftover of a file that is back): its pointer goes too.
-				if (!inPlace.has(e.original)) await dropPointers(backend, e.original, [prefix]);
-				removed++;
-			} catch (err) {
-				failed.push(`${e.original} (${messageOf(err)})`);
+
+			// A link may have arrived (sync) while the trash was listed: look once more right
+			// before deleting anything for good.
+			const latest = await this.referencedKeys();
+			const gone = new Set<string>();
+			for (const e of plan.remove) {
+				// An older copy of a file whose newest copy did not come back stays.
+				if (notBack.has(e.original)) continue;
+				if (latest.has(e.original) && !inPlace.has(e.original)) continue;
+				try {
+					await backend.delete(e.key);
+					removed++;
+					gone.add(e.key);
+				} catch (err) {
+					failed.push(`${e.original} (${messageOf(err)})`);
+				}
+			}
+
+			// Pointers whose file no longer exists anywhere (in place or in the trash) go too.
+			const left = objects.filter((o) => !gone.has(o.key));
+			for (const key of danglingPointers(left, prefix, [])) {
+				try {
+					await backend.delete(key);
+				} catch {
+					failed.push(`${key} (${t("trash.pointerLeft")})`);
+				}
 			}
 		}
 		this.ctx.healer.forget();
@@ -302,11 +358,7 @@ export class FileActions {
 		// besides notes and canvases.
 		const files = vault.getFiles().filter((f) => LINKING_EXTENSIONS.has(f.extension));
 		for (const file of files) {
-			const text = await vault.cachedRead(file);
-			for (const m of text.matchAll(/keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi)) {
-				const ref = parseUrl(m[0]);
-				if (ref) keys.add(ref.key);
-			}
+			for (const key of keysLinkedIn(await vault.cachedRead(file))) keys.add(key);
 		}
 		return keys;
 	}
@@ -648,7 +700,21 @@ class CleanupModal extends Modal {
 			const notice = new Notice(t(trash ? "cleanup.trashing" : "cleanup.deleting", { count: keys.length }), 0);
 			let deleted = 0;
 			const failed: string[] = [];
+			// The dialog may have been open for a while: ask the storage and the notes again and
+			// only remove what is still unused and old enough now.
+			const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+			let still: Set<string>;
+			try {
+				const [objects, referenced] = await Promise.all([this.ctx.backend().list(prefix), this.actions.referencedKeys()]);
+				const recentlyUsed = await recentlyUsedKeys(this.ctx.backend(), objects, prefix, graceCutoff(Date.now()));
+				still = new Set(findOrphans(objects, referenced, Date.now(), this.includeRecent, prefix, recentlyUsed).map((o) => o.key));
+			} catch (err) {
+				notice.setMessage(t("notice.error", { message: messageOf(err) }));
+				window.setTimeout(() => notice.hide(), 8000);
+				return;
+			}
 			for (const key of keys) {
+				if (!still.has(key)) continue;
 				try {
 					await this.actions.removeFromStorage(key);
 					await this.ctx.resolver.invalidate({ alias: this.ctx.settings().alias, key });

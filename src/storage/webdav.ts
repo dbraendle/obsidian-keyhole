@@ -88,7 +88,9 @@ export class HttpBackend implements StorageBackend {
 
 	async get(key: string): Promise<ArrayBuffer> {
 		const res = await http(
-			{ url: this.url(key), method: "GET", headers: { Authorization: this.authHeader } },
+			// no-cache: the server marks files as immutable, but a file can move to the trash; a
+			// copy from the HTTP cache would hide that, and self-healing would never run.
+			{ url: this.url(key), method: "GET", headers: { Authorization: this.authHeader, "Cache-Control": "no-cache" } },
 			t("storage.downloadFailed"),
 		);
 		return res.arrayBuffer;
@@ -144,9 +146,10 @@ export class HttpBackend implements StorageBackend {
 	}
 
 	/**
-	 * WebDAV MOVE/COPY with Overwrite "F": never replace a file. If the target exists, it only
-	 * counts as the same file when the sizes match (WebDAV cannot compare content); then a
-	 * MOVE drops the source. Anything else is a conflict and changes nothing.
+	 * WebDAV MOVE/COPY with Overwrite "F": never replace a file. An occupied target is a
+	 * conflict (409) and changes nothing; WebDAV cannot tell whether it holds the same bytes.
+	 * Only "the server does not do this" (405/501, or 502 from a proxy that mangles
+	 * Destination) falls back to copying through the device.
 	 */
 	private async davTransfer(method: "MOVE" | "COPY", from: string, to: string): Promise<boolean> {
 		// Servers disagree on how they report a missing target folder (409, rclone: 403),
@@ -160,18 +163,10 @@ export class HttpBackend implements StorageBackend {
 			return true;
 		} catch (err) {
 			const status = err instanceof StorageError ? err.status : undefined;
-			if (status === 404) throw err;
-			if (status !== 412) return false; // e.g. 405/501, or a proxy that mangles Destination: copy instead
+			if (status === 412) throw new StorageError(t("storage.moveConflict"), 409);
+			if (status === 405 || status === 501 || status === 502) return false;
+			throw err;
 		}
-		if (!(await this.sameSize(from, to))) throw new StorageError(t("storage.moveConflict"), 409);
-		if (method === "MOVE") await this.delete(from);
-		return true;
-	}
-
-	private async sameSize(a: string, b: string): Promise<boolean> {
-		const sizeOf = async (key: string) => (await this.list(key)).find((o) => o.key === key)?.size;
-		const [sa, sb] = await Promise.all([sizeOf(a), sizeOf(b)]);
-		return sa !== undefined && sa === sb;
 	}
 
 	/** Set once the Keyhole server answered that it does not know MOVE (before 0.8). */
@@ -193,10 +188,14 @@ export class HttpBackend implements StorageBackend {
 			return true;
 		} catch (err) {
 			const status = err instanceof StorageError ? err.status : undefined;
-			if (status === 404) throw err;
 			if (status === 409) throw new StorageError(t("storage.moveConflict"), 409);
-			if (status === 405 || status === 501) this.serverCannotMove = true;
-			return false;
+			// Only "this server does not know MOVE" copies through the device; a network error,
+			// 401 or 5xx must not make a phone download a whole video.
+			if (status === 405 || status === 501) {
+				this.serverCannotMove = true;
+				return false;
+			}
+			throw err;
 		}
 	}
 
