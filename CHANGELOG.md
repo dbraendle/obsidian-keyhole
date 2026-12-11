@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.6
+
+- WebDAV: uploads into folders that do not exist yet work on Nextcloud again. Nextcloud answers 404 instead of 409 when more than one folder level is missing, so the first upload of a new account and the first upload of a new year (`2027/01/`) failed; Keyhole now creates the folders in that case too.
+
 ## 0.11.5
 
 - Updates development dependencies (Obsidian API types 1.16.0, ESLint, typescript-eslint, Vitest, Node types) and the CI's setup-node action, and moves two build-time packages past published advisories (cross-spawn 7.1.2, minimatch 11.0.10). None of them is part of the plugin itself; no functional change.

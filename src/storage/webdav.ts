@@ -60,8 +60,9 @@ export class HttpBackend implements StorageBackend {
 		try {
 			await http(request, t("storage.uploadFailed"));
 		} catch (err) {
-			// WebDAV answers 409 when the parent collection does not exist yet.
-			if (!(err instanceof StorageError) || err.status !== 409 || this.config.keyholeServer) throw err;
+			// The parent collection does not exist yet: WebDAV says 409, Nextcloud 404 when more
+			// than one level is missing (the first upload, a new year).
+			if (!(err instanceof StorageError) || (err.status !== 409 && err.status !== 404) || this.config.keyholeServer) throw err;
 			await this.createFolders(key);
 			await http(request, t("storage.uploadFailed"));
 		}
