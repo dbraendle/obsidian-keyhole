@@ -33,7 +33,7 @@ Keyhole's niche: standards-based storage (S3-compatible *and* a token-protected 
 
 ### 2. Credentials never touch the vault
 
-- Tokens and secret keys live in Obsidian's keychain (`app.secretStorage`, 1.11.4+), which is device-local: encrypted with the OS keychain on desktop and native secure storage on mobile.
+- Tokens and secret keys live in Obsidian's keychain (`app.secretStorage`, 1.11.4+), which is device-local: encrypted with the OS keychain on desktop and native secure storage on mobile. It is vault-scoped on desktop but shared by all vaults on mobile, so every entry is named per vault: `<base id>-<vault id>` (`src/keychain.ts`), with a random vault id created once in the synced settings. Entries under the fixed ids of 0.11 and before are copied over once when their host binding (or, for the encryption key, its fingerprint) fits, and never removed.
 - `data.json` (which may be synced or committed) holds only the *name* of the keychain entry. The names are fixed in the code; the setting is never used to choose which entry is read.
 - Each secret is bound to the origin it was saved for (a second keychain entry, `<name>-host`). The storage URL is a synced setting, so without the binding anyone who can change `data.json` could redirect a bearer token or Basic password to their own server. On a mismatch Keyhole refuses and asks for the secret again.
 - The DOM only ever sees `blob:` URLs, or short-lived signed URLs for streaming that carry a signature, never a token.

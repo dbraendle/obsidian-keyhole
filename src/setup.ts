@@ -156,9 +156,7 @@ export class SetupModal extends Modal {
 			return;
 		}
 		if (secret) {
-			const id = s3 ? S3_SECRET_ID : HTTP_SECRET_ID;
-			this.app.secretStorage.setSecret(id, secret);
-			this.plugin.bindSecret(id, s3 ? settings.s3Endpoint : settings.httpUrl);
+			const id = this.plugin.saveSecret(s3 ? S3_SECRET_ID : HTTP_SECRET_ID, secret, s3 ? settings.s3Endpoint : settings.httpUrl);
 			if (s3) settings.s3SecretKeyRef = id;
 			else settings.httpSecretRef = id;
 		}
@@ -167,6 +165,7 @@ export class SetupModal extends Modal {
 		this.render();
 		try {
 			await this.plugin.createBackend().test();
+			this.plugin.markDeviceUsed();
 			this.tested = true;
 			this.status = { ok: true, text: t("setup.test.ok") };
 		} catch (err) {
@@ -197,7 +196,7 @@ export class SetupModal extends Modal {
 			this.text(t("settings.region"), settings.s3Region, "auto", (v) => (settings.s3Region = v), t("settings.region.desc"));
 			this.text(t("settings.bucket"), settings.s3Bucket, "", (v) => (settings.s3Bucket = v), t("settings.bucket.desc"));
 			this.text(t("settings.accessKeyId"), settings.s3AccessKeyId, "", (v) => (settings.s3AccessKeyId = v));
-			this.secretField(t("settings.secretAccessKey"), Boolean(this.app.secretStorage.getSecret(S3_SECRET_ID)));
+			this.secretField(t("settings.secretAccessKey"), Boolean(this.plugin.storedSecret(S3_SECRET_ID, settings.s3Endpoint)));
 		} else {
 			this.text(t("settings.serverUrl"), settings.httpUrl, "https://", (v) => (settings.httpUrl = v), t("settings.serverUrl.desc"));
 			if (settings.storageType === "webdav") {
@@ -213,7 +212,7 @@ export class SetupModal extends Modal {
 				);
 				if (settings.httpAuth === "basic") this.text(t("settings.username"), settings.httpUsername, "", (v) => (settings.httpUsername = v));
 			}
-			this.secretField(t("settings.tokenOrPassword"), Boolean(this.app.secretStorage.getSecret(HTTP_SECRET_ID)));
+			this.secretField(t("settings.tokenOrPassword"), Boolean(this.plugin.storedSecret(HTTP_SECRET_ID, settings.httpUrl)));
 		}
 		this.testButton();
 		next.enabled = this.tested;

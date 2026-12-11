@@ -11,6 +11,11 @@ export type UploadScope = "all" | "media" | "images";
  * (app.secretStorage).
  */
 export interface KeyholeSettings {
+	/**
+	 * Random id of this vault, created once; it names the vault's keychain entries
+	 * (see keychain.ts). Not a secret.
+	 */
+	vaultId: string;
 	storageType: StorageType;
 	alias: string;
 	keyPrefix: string;
@@ -76,6 +81,7 @@ export function kindsForScope(scope: UploadScope): Pick<KeyholeSettings, "upload
 }
 
 export const DEFAULT_SETTINGS: KeyholeSettings = {
+	vaultId: "",
 	storageType: "s3",
 	alias: "main",
 	keyPrefix: "",
