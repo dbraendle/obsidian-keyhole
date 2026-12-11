@@ -110,3 +110,29 @@ describe("encrypted files", () => {
 		expect(links[0]?.size).toBe("300");
 	});
 });
+
+describe("keysLinkedIn (decides what may be deleted for good)", () => {
+	const K = "2026/11/0123456789abcdef-photo.jpg";
+	it("finds a link in any surrounding", async () => {
+		const { keysLinkedIn } = await import("../src/link");
+		for (const text of [
+			`![p](keyhole://main/${K})`,
+			`See keyhole://main/${K}.`,
+			`a;keyhole://main/${K};b`,
+			`a,keyhole://main/${K},b`,
+			`**keyhole://main/${K}**`,
+			`*keyhole://main/${K}*`,
+			`_keyhole://main/${K}_`,
+			`~~keyhole://main/${K}~~`,
+			`==keyhole://main/${K}==`,
+			`{keyhole://main/${K}}`,
+			`„keyhole://main/${K}“`,
+			`keyhole://main/${K}…`,
+			`<img src="keyhole://main/${K}&amp;x">`,
+			`{"text":"keyhole:\\/\\/main\\/2026\\/11\\/0123456789abcdef-photo.jpg\\nnext"}`,
+			`file: keyhole://other-name/${K}\n`,
+		]) {
+			expect(keysLinkedIn(text), text).toContain(K);
+		}
+	});
+});

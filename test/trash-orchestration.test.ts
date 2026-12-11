@@ -63,7 +63,7 @@ describe("emptying the trash (Codex review, round 2)", () => {
 		await backend.put(`trash/2026-10-01/${key}`, bytes("good bytes"));
 		const result = await actions.emptyTrash(0);
 		expect(backend.text(`trash/2026-10-01/${key}`)).toBe("good bytes");
-		expect(result.failed.join(" ")).toContain(key);
+		expect(result.kept.join(" ")).toContain(key);
 	});
 
 	it("removes a leftover once the file in place is provably the same", async () => {
@@ -120,5 +120,17 @@ describe("removing", () => {
 			return del(k);
 		};
 		expect(await actions.removeFromStorage(key)).toEqual([pointerKey("", "3".repeat(64), key)]);
+	});
+});
+
+describe("emptying on copy-only storage", () => {
+	it("empties the trash in one run, also the copy a linked file was put back from", async () => {
+		const key = await keyFor("linked", "linked.pdf");
+		const { actions, backend } = setup({ "Note.md": `[l](keyhole://main/${key})` });
+		await backend.put(`trash/2026-10-01/${key}`, bytes("linked"));
+		const result = await actions.emptyTrash(0);
+		expect(result.restored).toBe(1);
+		expect(backend.text(key)).toBe("linked");
+		expect((await actions.trashContents()).length).toBe(0);
 	});
 });

@@ -24,7 +24,7 @@ import type { StorageBackend, StoredObject } from "./storage/backend";
 
 // A day, optionally with ".2", ".3" … when another version of the same key was trashed that day.
 const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})(?:\.(\d{1,2}))?\/(.+)$/;
-const MAX_SAME_DAY = 9;
+const MAX_SAME_DAY = 99;
 const DAY_MS = 24 * 3600 * 1000;
 /** How long "not in the trash" and a trash listing are remembered by the self-healing. */
 const MISS_TTL_MS = 5 * 60 * 1000;

@@ -272,9 +272,10 @@ export class FileActions {
 	 * anything in this vault links are put back instead, and copies whose file is back in place
 	 * but differs are kept (unless emptied by hand). Failures are collected, not thrown.
 	 */
-	async emptyTrash(minDays: number): Promise<{ removed: number; restored: number; failed: string[] }> {
+	async emptyTrash(minDays: number): Promise<{ removed: number; restored: number; failed: string[]; kept: string[] }> {
 		const backend = this.ctx.backend();
 		const failed: string[] = [];
+		const kept: string[] = [];
 		let restored = 0;
 		let removed = 0;
 		const referenced = await this.referencedKeys();
@@ -284,13 +285,15 @@ export class FileActions {
 			const inTrash = new Set(entries.map((e) => e.key));
 			const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.size]));
 			const plan = planTrash(entries, referenced, inPlace, Date.now(), minDays);
-			failed.push(...plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`));
+			kept.push(...plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`));
 
 			const notBack = new Set<string>();
+			const back: typeof plan.restore = [];
 			for (const e of plan.restore) {
 				try {
 					await relocate(backend, e.key, e.original, "copy", this.ctx.maxDeviceCopyBytes());
 					restored++;
+					back.push(e);
 				} catch (err) {
 					// 409: something is in place already, which is all a restore wants.
 					if ((err as { status?: number }).status === 409) continue;
@@ -303,19 +306,22 @@ export class FileActions {
 			// before deleting anything for good.
 			const latest = await this.referencedKeys();
 			const gone = new Set<string>();
-			for (const e of plan.remove) {
+			// Emptied by hand: a copy that was just put back by copying is a leftover now and goes
+			// in the same run (with the same checks), so one run empties the trash.
+			const candidates = minDays === 0 ? [...plan.remove, ...back.filter((e) => !plan.remove.includes(e))] : plan.remove;
+			for (const e of candidates) {
 				// An older copy of a file whose newest copy did not come back stays.
 				if (notBack.has(e.original)) continue;
 				// Whenever the decision rests on the file being in place (a leftover) or on nobody
 				// linking it, ask the storage again right now: another device may have moved the
 				// file into this very copy meanwhile, making it the last one.
-				if (inPlace.has(e.original) || latest.has(e.original)) {
+				if (inPlace.has(e.original) || latest.has(e.original) || back.includes(e)) {
 					const there = await exists(backend, e.original).catch(() => false);
 					if (!there) continue;
 					// The file is in place. This copy goes only if that file is provably intact
 					// (its content matches its name); otherwise this copy may be the good one.
 					if (!(await this.intact(e.original))) {
-						failed.push(`${e.original} (${t("trash.conflict")})`);
+						kept.push(`${e.original} (${t("trash.conflict")})`);
 						continue;
 					}
 				}
@@ -324,7 +330,9 @@ export class FileActions {
 					removed++;
 					gone.add(e.key);
 				} catch (err) {
-					failed.push(`${e.original} (${messageOf(err)})`);
+					// 404: gone already (moved back by an atomic restore, or by another device).
+					if ((err as { status?: number }).status === 404) gone.add(e.key);
+					else failed.push(`${e.original} (${messageOf(err)})`);
 				}
 			}
 
@@ -335,9 +343,9 @@ export class FileActions {
 				for (const key of await dropPointers(backend, original, [prefix])) failed.push(`${key} (${t("trash.pointerLeft")})`);
 			}
 
-			// Pointers whose file no longer exists anywhere (in place or in the trash) go too.
-			const left = objects.filter((o) => !gone.has(o.key));
-			for (const key of danglingPointers(left, prefix, [])) {
+			// Pointers whose file no longer exists anywhere (in place or in the trash) go too,
+			// judged from a fresh listing: files were put back and copies removed meanwhile.
+			for (const key of danglingPointers(await this.listOrNothing(prefix), prefix, [])) {
 				try {
 					await backend.delete(key);
 				} catch (err) {
@@ -347,7 +355,7 @@ export class FileActions {
 			}
 		}
 		this.ctx.healer.forget();
-		return { removed, restored, failed };
+		return { removed, restored, failed, kept };
 	}
 
 	/**
@@ -392,6 +400,8 @@ export class FileActions {
 			return;
 		}
 		if (!entries.length) {
+			// Nothing to delete, but pointers left behind by earlier deletes are still swept.
+			await this.emptyTrash(0).catch(() => undefined);
 			new Notice(t("trash.nothing"));
 			return;
 		}
@@ -400,9 +410,10 @@ export class FileActions {
 			const notice = new Notice(t("trash.emptying"), 0);
 			try {
 				const result = await this.emptyTrash(0);
+				const problems = [...result.kept, ...result.failed];
 				notice.setMessage(
 					t("trash.done", { removed: result.removed, restored: result.restored }) +
-						(result.failed.length ? ` ${t("move.failed", { list: result.failed.join(", ") })}` : ""),
+						(problems.length ? ` ${t("move.failed", { list: problems.join(", ") })}` : ""),
 				);
 			} catch (err) {
 				notice.setMessage(t("notice.error", { message: messageOf(err) }));

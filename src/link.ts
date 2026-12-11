@@ -86,7 +86,9 @@ export function parseUrl(url: string | null | undefined): KeyholeRef | null {
 	return { alias, key };
 }
 
-const LOOSE_URL_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>\\|,`]+/gi;
+// The alias and the longest run of characters a key can contain (plus %-escapes); whatever
+// surrounds a URL in text (Markdown emphasis, CSV separators, quotes) ends it.
+const LOOSE_URL_RE = /keyhole:\/\/[a-z0-9-]+\/[A-Za-z0-9._/%-]+/gi;
 
 /**
  * Every key a text links to, in any form: Markdown links, bare URLs in sentences, canvas
@@ -96,7 +98,8 @@ const LOOSE_URL_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>\\|,`]+/gi;
 export function keysLinkedIn(text: string): string[] {
 	const out = new Set<string>();
 	for (const m of text.replace(/\\\//g, "/").matchAll(LOOSE_URL_RE)) {
-		for (const candidate of [m[0], m[0].replace(/[.:;!?]+$/, "")]) {
+		// Emphasis and sentence ends can stick to the end (`_url_`, `url.`): try without them too.
+		for (const candidate of [m[0], m[0].replace(/[._-]+$/, ""), m[0].replace(/[._/-]+$/, "")]) {
 			const ref = parseUrl(candidate);
 			if (ref) out.add(ref.key);
 		}

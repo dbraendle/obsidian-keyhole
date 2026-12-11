@@ -80,7 +80,9 @@ export class S3Backend implements StorageBackend {
 			headers: {},
 			payloadHash: await sha256Hex(""),
 		});
-		const res = await http({ url: url.toString(), method: "GET", headers }, t("storage.downloadFailed"));
+		// no-cache (not signed, so any storage accepts it): a copy from the HTTP cache would hide
+		// that a file went to the trash, and self-healing would never run.
+		const res = await http({ url: url.toString(), method: "GET", headers: { ...headers, "cache-control": "no-cache" } }, t("storage.downloadFailed"));
 		return res.arrayBuffer;
 	}
 
@@ -130,9 +132,10 @@ export class S3Backend implements StorageBackend {
 		} catch (err) {
 			const status = err instanceof StorageError ? err.status : undefined;
 			if (status === 412) throw conflict();
-			// A storage that rejects the condition (501) is not retried without it: that could
-			// replace a target created in the meantime. Copy through the device instead.
-			if (status === 501) return false;
+			// A storage that rejects the condition (501, or 400 from some S3 clones) is not retried
+			// without it: that could replace a target created in the meantime. Copy through the
+			// device instead, which checks the target first.
+			if (status === 501 || status === 400) return false;
 			if (err instanceof StorageError) throw err;
 			throw new StorageError(`${what}: ${err instanceof Error ? err.message : t("error.unknown")}`);
 		}

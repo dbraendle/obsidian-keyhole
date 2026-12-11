@@ -199,7 +199,9 @@ export default class KeyholePlugin extends Plugin {
 			this.registerEvent(this.app.workspace.on("window-open", (_win, win) => this.watchWindow(win)));
 			this.reapplyToolbar();
 			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
-			// Checked hourly, so the first run is an hour after start: time for notes to sync in.
+			// First checked 15 minutes after start (time for notes to sync in), then hourly.
+			const first = window.setTimeout(() => void this.emptyTrashOnSchedule(), 15 * 60 * 1000);
+			this.register(() => window.clearTimeout(first));
 			this.registerInterval(window.setInterval(() => void this.emptyTrashOnSchedule(), HOUR_MS));
 		});
 
@@ -322,7 +324,9 @@ export default class KeyholePlugin extends Plugin {
 		if (data.uploadImages === undefined && data.uploadScope) Object.assign(this.settings, kindsForScope(data.uploadScope));
 		// Before the metadata choice existed, pictures kept their metadata exactly when shrinking was off.
 		if (data.imageMetadata === undefined && data.optimizeImages === false) this.settings.imageMetadata = "keep";
-		this.settings.trashPrefixes = [...(this.settings.trashPrefixes ?? [])];
+		// Synced settings may hold anything: keep only strings, in an array of our own.
+		const prefixes: unknown = data.trashPrefixes;
+		this.settings.trashPrefixes = Array.isArray(prefixes) ? prefixes.filter((p): p is string => typeof p === "string").map(normalizePrefix) : [];
 		this.knownPrefix = normalizePrefix(this.settings.keyPrefix);
 	}
 
