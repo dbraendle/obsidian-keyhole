@@ -20,6 +20,7 @@ import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, 
 import { chooseVaultId, migrateStorageSecret, migrateVaultKey, rememberVaultId, scopedId } from "./keychain";
 import { setupOffer } from "./setup-rules";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
+import { confirmMoveAll } from "./move-all";
 import { MarkKeeper, MIN_MARK_DAYS } from "./marks";
 import { cursorTargetFor, menuTargetFor } from "./embed-target";
 import { placeCursorAfterEmbed } from "./editor-cursor";
@@ -71,6 +72,8 @@ export default class KeyholePlugin extends Plugin {
 	files!: FileActions;
 	/** Opens the overview of local and uploaded files. */
 	openOverview: () => void = () => undefined;
+	/** Moves every local attachment of the vault to the storage, after asking (see move-all.ts). */
+	moveAllToStorage: () => void = () => undefined;
 	/** Opens the set-up guide. */
 	openSetup: (mode: SetupMode) => void = () => undefined;
 	private hint: LocalAttachmentHint | null = null;
@@ -127,6 +130,8 @@ export default class KeyholePlugin extends Plugin {
 				files: this.files,
 			}).open();
 		this.addCommand({ id: "overview", name: t("command.overview"), icon: "list", callback: () => this.openOverview() });
+		this.moveAllToStorage = () => confirmMoveAll(this.app, migrator);
+		this.addCommand({ id: "move-all-attachments", name: t("command.moveAll"), icon: "upload-cloud", callback: () => this.moveAllToStorage() });
 		this.openSetup = (mode) => new SetupModal(this.app, this, migrator, mode).open();
 		this.addCommand({ id: "setup", name: t("command.setup"), icon: "wand", callback: () => this.openSetup("full") });
 		const hint = new LocalAttachmentHint(this.app, migrator, () => this.settings);

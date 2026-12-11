@@ -342,6 +342,11 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						action: () => void this.plugin.files.confirmDeleteMarked(),
 					},
 					{
+						name: t("settings.moveAll"),
+						desc: t("settings.moveAll.desc"),
+						action: () => this.plugin.moveAllToStorage(),
+					},
+					{
 						name: t("settings.restoreVault"),
 						desc: t("settings.restoreVault.desc"),
 						action: () => void this.plugin.files.restoreVault(),
