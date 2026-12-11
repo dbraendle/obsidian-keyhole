@@ -254,6 +254,7 @@ describe("emptying", () => {
 		const plan = planTrash([fresh, zero, unknown, old], new Set(), inPlace, NOW, 0);
 		expect(plan.remove).toEqual([]);
 		expect(plan.conflicts).toEqual([fresh, old]);
+		expect(plan.sizeUnknown).toEqual([zero, unknown]); // kept, with the reason shown
 	});
 
 	it("counts the age from the end of the day, or from the storage's date if later", () => {

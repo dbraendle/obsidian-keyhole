@@ -237,6 +237,8 @@ export interface TrashPlan {
 	remove: TrashEntry[];
 	/** The file is in place but differs from this copy (size): kept automatically; emptying by hand removes it. */
 	conflicts: TrashEntry[];
+	/** Would have gone, but its size is unknown or reported as 0: kept, with that reason shown. */
+	sizeUnknown: TrashEntry[];
 }
 
 /**
@@ -245,7 +247,7 @@ export interface TrashPlan {
  * that exist outside the trash to their sizes.
  */
 export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlace: Map<string, number>, now: number, minDays: number): TrashPlan {
-	const plan: TrashPlan = { restore: [], remove: [], conflicts: [] };
+	const plan: TrashPlan = { restore: [], remove: [], conflicts: [], sizeUnknown: [] };
 	// Counted from the end of the day in the key (the time of day is not recorded), or from the
 	// storage's date if that is later: a device with a wrong clock (a day long past) must not
 	// make a fresh entry look old. WebDAV keeps old dates on MOVE, so its date never makes an
@@ -256,7 +258,13 @@ export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlac
 	// one another device is moving a file into right now. Two days cover midnight.
 	// And never a copy whose size is unknown or reported as 0: there is nothing to go by.
 	const sizeKnown = (e: TrashEntry) => e.sizeKnown !== false && e.size > 0;
-	const old = (e: TrashEntry) => sizeKnown(e) && age(e) >= Math.max(minDays, KEEP_RECENT_DAYS - 1) * DAY_MS;
+	const oldEnough = (e: TrashEntry) => age(e) >= Math.max(minDays, KEEP_RECENT_DAYS - 1) * DAY_MS;
+	const old = (e: TrashEntry) => {
+		if (!oldEnough(e)) return false;
+		if (sizeKnown(e)) return true;
+		if (!plan.sizeUnknown.includes(e)) plan.sizeUnknown.push(e);
+		return false;
+	};
 	const newest = new Map<string, TrashEntry>();
 	for (const e of entries) {
 		const seen = newest.get(e.original);

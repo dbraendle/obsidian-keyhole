@@ -301,6 +301,7 @@ export class FileActions {
 			const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
 			const plan = planTrash(entries, referenced, inPlace, now, minDays);
 			kept.push(...plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`));
+			kept.push(...plan.sizeUnknown.map((e) => `${e.original} (${t("trash.sizeUnknown")})`));
 
 			const notBack = new Set<string>();
 			for (const e of plan.restore) {
