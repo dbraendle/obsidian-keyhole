@@ -121,6 +121,7 @@ The trash can be turned off (settings, "Trash in the storage"). Then removing de
 
 These are deliberate: each one keeps a file rather than risk losing it, or costs a second step. Some were tried and taken out again because they made deleting less safe.
 
+- **Files moved to the trash today or yesterday are never deleted for good**, not even by hand; they can be emptied from the day after tomorrow. Other devices always move files into today's trash folder, so a folder that is being emptied can never be one another device is moving a file into at that moment. (Deleting fresh entries raced with exactly that.)
 - **Changing the key prefix leaves the old trash where it is.** "Empty trash" only looks at the trash of the current prefix. Files trashed under an earlier prefix stay in `<old prefix>/trash/` and still come back on their own when a note needs them, but they are not listed or emptied. To empty them, switch the prefix back for a moment. (Remembering old prefixes was tried; it could reach into another vault's trash after a storage change.)
 - **Emptying by hand can take two runs** on storage that can only copy (S3 and R2, WebDAV servers without move, Keyhole servers before 0.8): the first run puts linked files back, the second removes the copies they were put back from. (Doing both in one run raced with another device moving the same file back.)
 - **Copies of files larger than 50 MB are not verified**, so a leftover copy of such a file stays in the trash until you remove it by hand in the storage.

@@ -396,7 +396,7 @@ export const de: Record<TextKey, string> = {
 	"trash.nothing": "Keyhole: Der Papierkorb ist leer.",
 	"trash.confirm.title": "Papierkorb leeren?",
 	"trash.confirm.text":
-		"1 Datei ({size}) wird endgültig aus deinem Speicher gelöscht. Verweist eine Notiz in diesem Vault noch auf sie, kommt sie stattdessen zurück. Ein Gerät, das länger nicht synchronisiert hat, braucht sie vielleicht noch; einmal gelöscht, lässt sie sich nicht zurückholen.|{count} Dateien ({size}) werden endgültig aus deinem Speicher gelöscht. Dateien, auf die eine Notiz in diesem Vault noch verweist, kommen stattdessen zurück. Ein Gerät, das länger nicht synchronisiert hat, braucht manche davon vielleicht noch; einmal gelöscht, lassen sie sich nicht zurückholen.",
+		"1 Datei ({size}) wird endgültig aus deinem Speicher gelöscht. Verweist eine Notiz in diesem Vault noch auf sie, kommt sie stattdessen zurück. Was heute oder gestern in den Papierkorb kam, bleibt immer noch liegen. Ein Gerät, das länger nicht synchronisiert hat, braucht sie vielleicht noch; einmal gelöscht, lässt sie sich nicht zurückholen.|{count} Dateien ({size}) werden endgültig aus deinem Speicher gelöscht. Dateien, auf die eine Notiz in diesem Vault noch verweist, kommen stattdessen zurück, und was heute oder gestern in den Papierkorb kam, bleibt immer noch liegen. Ein Gerät, das länger nicht synchronisiert hat, braucht manche davon vielleicht noch; einmal gelöscht, lassen sie sich nicht zurückholen.",
 	"trash.confirm": "Endgültig löschen",
 	"trash.emptying": "Keyhole: Papierkorb wird geleert …",
 	"trash.done": "Keyhole: Papierkorb geleert. Gelöscht: {removed}. Zurückgelegt, weil eine Notiz sie noch nutzt: {restored}.",

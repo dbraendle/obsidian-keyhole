@@ -32,6 +32,14 @@ export interface FilesContext {
 	maxDeviceCopyBytes: () => number;
 }
 
+/** What a running removal sees of notes arriving meanwhile (see FileActions.watchingLinks). */
+export interface LinkWatch {
+	/** Resolves once arriving notes are read; throws if one could not be read. */
+	settled: () => Promise<void>;
+	/** True if no note is being read and none failed: safe to remove right now. */
+	quiet: () => boolean;
+}
+
 /** Files uploaded more recently than this are never offered for clean-up: other devices may not have synced the notes that use them yet. */
 export const CLEANUP_GRACE_DAYS = 7;
 
@@ -310,8 +318,8 @@ export class FileActions {
 			// before deleting anything for good.
 			const latest = await this.referencedKeys();
 			// And keep listening while deleting: a note may still arrive between two deletions.
-			removed += await this.watchingLinks(latest, (settled) =>
-				this.removeCopies({ prefix, entries, candidates: plan.remove, notBack, inPlace, latest, settled, failed, kept }),
+			removed += await this.watchingLinks(latest, (watch) =>
+				this.removeCopies({ prefix, entries, candidates: plan.remove, notBack, inPlace, latest, watch, failed, kept }),
 			);
 
 			// Pointers whose file no longer exists anywhere (in place or in the trash) go too,
@@ -342,8 +350,8 @@ export class FileActions {
 		notBack: Set<string>;
 		inPlace: Map<string, number>;
 		latest: Set<string>;
-		/** Resolves once every note read started by the vault watcher has finished. */
-		settled: () => Promise<void>;
+		/** The vault watcher: settle arriving notes, and whether it is quiet right now. */
+		watch: LinkWatch;
 		failed: string[];
 		kept: string[];
 	}): Promise<number> {
@@ -353,9 +361,9 @@ export class FileActions {
 		for (const e of run.candidates) {
 			// An older copy of a file whose newest copy did not come back stays.
 			if (run.notBack.has(e.original)) continue;
-			// Notes that arrived meanwhile are read completely before deciding (and again right
-			// before deleting, below: the checks in between take time).
-			await run.settled();
+			// First let arriving notes be read, then check, then delete at once: any waiting
+			// between the check and the delete would let another device change what was checked.
+			await run.watch.settled();
 			// Whenever the decision rests on the file being in place (a leftover) or on nobody
 			// linking it, ask the storage again right now: another device may have moved the
 			// file into this very copy meanwhile, making it the last one.
@@ -370,9 +378,8 @@ export class FileActions {
 					continue;
 				}
 			}
-			// A link that arrived during the checks above protects this copy (keep it this run).
-			await run.settled();
-			if (!checked && run.latest.has(e.original)) continue;
+			// A note that arrived (or is still being read) during the checks keeps this copy.
+			if (!run.watch.quiet() || (!checked && run.latest.has(e.original))) continue;
 			try {
 				await backend.delete(e.key);
 				removed++;
@@ -473,7 +480,7 @@ export class FileActions {
 	 * Keys linked by notes that change while `run` works (a sync bringing in a note during a
 	 * long emptying). They join `into` as they arrive, so a file linked meanwhile is spared.
 	 */
-	async watchingLinks<T>(into: Set<string>, run: (settled: () => Promise<void>) => Promise<T>): Promise<T> {
+	async watchingLinks<T>(into: Set<string>, run: (watch: LinkWatch) => Promise<T>): Promise<T> {
 		const { vault } = this.ctx.app;
 		const pending = new Set<Promise<void>>();
 		let unreadable: string | null = null;
@@ -497,7 +504,9 @@ export class FileActions {
 		};
 		const refs = [vault.on("modify", read), vault.on("create", read), vault.on("rename", read)];
 		try {
-			return await run(settled);
+			// quiet(): nothing is being read and nothing failed. Checked right before a removal,
+			// with no waiting in between: if a note is still being read, the file stays this run.
+			return await run({ settled, quiet: () => pending.size === 0 && unreadable === null });
 		} finally {
 			for (const ref of refs) vault.offref(ref);
 		}
@@ -876,26 +885,23 @@ class CleanupModal extends Modal {
 			}
 			// Notes arriving while files are moved still count.
 			const linked = new Set<string>();
-			await this.actions.watchingLinks(linked, async (settled) => {
+			await this.actions.watchingLinks(linked, async (watch) => {
 			// Notes that arrived are read completely right before each removal (after every other
 			// check, which takes time); a note that cannot be read stops the run.
-			const readyToRemove = async (key: string): Promise<boolean | "stop"> => {
-				try {
-					await settled();
-				} catch (err) {
-					failed.push(messageOf(err));
-					return "stop";
-				}
-				return !linked.has(key);
-			};
 			for (const key of keys) {
 				if (!still.has(key) || linked.has(key)) continue;
+				// First let arriving notes be read (an unreadable one stops the run) …
 				try {
-					// Linked again (another device rewrote its pointer) since the check above? Leave it.
+					await watch.settled();
+				} catch (err) {
+					failed.push(messageOf(err));
+					break;
+				}
+				try {
+					// … then check for a fresh re-link (another device rewrote its pointer) …
 					if (!this.includeRecent && (await this.linkedAgainRecently(key, prefix))) continue;
-					const ready = await readyToRemove(key);
-					if (ready === "stop") break;
-					if (!ready) continue;
+					// … then remove at once, unless a note arrived meanwhile: no waiting in between.
+					if (!watch.quiet() || linked.has(key)) continue;
 					const leftovers = await this.actions.removeFromStorage(key);
 					failed.push(...leftovers.map((k) => `${k} (${t("trash.pointerLeft")})`));
 					await this.ctx.resolver.invalidate({ alias: this.ctx.settings().alias, key });
@@ -905,7 +911,7 @@ class CleanupModal extends Modal {
 				}
 			}
 			// Also report a note that arrived unreadable after the last file.
-			await settled().catch((err: unknown) => failed.push(messageOf(err)));
+			await watch.settled().catch((err: unknown) => failed.push(messageOf(err)));
 			});
 			notice.setMessage(t(trash ? "cleanup.trashed" : "cleanup.done", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
 			window.setTimeout(() => notice.hide(), 8000);

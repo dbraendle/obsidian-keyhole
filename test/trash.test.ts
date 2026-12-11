@@ -211,9 +211,11 @@ describe("emptying", () => {
 		expect(plan.remove).toEqual([old]);
 	});
 
-	it("by hand (0 days) removes everything that no note links", () => {
-		const recent = entry("2026/12/2222222222222222-recent.jpg", "2026-12-11");
-		expect(planTrash([recent], new Set(), none, NOW, 0).remove).toEqual([recent]);
+	it("by hand (0 days) removes everything that no note links, except today's and yesterday's", () => {
+		const today = entry("2026/12/2222222222222222-today.jpg", "2026-12-11");
+		const yesterday = entry("2026/12/3333333333333333-yesterday.jpg", "2026-12-10");
+		const before = entry("2026/12/4444444444444444-before.jpg", "2026-12-09");
+		expect(planTrash([today, yesterday, before], new Set(), none, NOW, 0).remove).toEqual([before]);
 	});
 
 	it("lets leftovers of files that are back age out, keeps differing copies automatically, removes them by hand", () => {
@@ -229,7 +231,8 @@ describe("emptying", () => {
 		expect(auto.restore).toEqual([]);
 		expect(auto.conflicts).toEqual([truncated]);
 		const byHand = planTrash([leftover, today, truncated], new Set([KEY]), inPlace, NOW, 0);
-		expect(byHand.remove).toEqual([leftover, today, truncated]);
+		// Today's copy stays even by hand: another device may be moving a file into today's folder.
+		expect(byHand.remove).toEqual([leftover, truncated]);
 		expect(byHand.conflicts).toEqual([]);
 	});
 

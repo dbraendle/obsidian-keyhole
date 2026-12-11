@@ -25,6 +25,8 @@ import { sizeWithin, type StorageBackend, type StoredObject } from "./storage/ba
 // A day, optionally with ".2", ".3" … when another version of the same key was trashed that day.
 const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})(?:\.(\d{1,2}))?\/(.+)$/;
 const MAX_SAME_DAY = 99;
+/** Entries from the last this many days (today included) are never deleted for good. */
+export const KEEP_RECENT_DAYS = 2;
 const DAY_MS = 24 * 3600 * 1000;
 /** How long "not in the trash" and a trash listing are remembered by the self-healing. */
 const MISS_TTL_MS = 5 * 60 * 1000;
@@ -242,8 +244,10 @@ export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlac
 	// make a fresh entry look old. WebDAV keeps old dates on MOVE, so its date never makes an
 	// entry look younger than its day either.
 	const age = (e: TrashEntry) => now - Math.max(e.trashedAt + DAY_MS, e.lastModified);
-	// By hand (0 days) means everything, whatever the clocks say.
-	const old = (e: TrashEntry) => minDays === 0 || age(e) >= minDays * DAY_MS;
+	// Never anything from today or yesterday (by the storage's clock), not even by hand: other
+	// devices move files into today's folder, so a key that is being deleted can never be the
+	// one another device is moving a file into right now. Two days cover midnight.
+	const old = (e: TrashEntry) => age(e) >= Math.max(minDays, KEEP_RECENT_DAYS - 1) * DAY_MS;
 	const newest = new Map<string, TrashEntry>();
 	for (const e of entries) {
 		const seen = newest.get(e.original);

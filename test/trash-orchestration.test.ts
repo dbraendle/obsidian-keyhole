@@ -234,7 +234,9 @@ describe("a note that arrives but cannot be read (Codex regression, second pass)
 describe("Codex regression, third pass", () => {
 	it("reads large files of any text format (NDJSON) for links", async () => {
 		const key = await keyFor("export", "export.pdf");
-		const { actions, backend } = setup({ "dump.ndjson": `{"a":1}\n{"file":"keyhole://main/${key}"}\n` });
+		// Really larger than the 5 MB an earlier filter skipped, with the link at the end.
+		const filler = `{"row":"${"x".repeat(1000)}"}\n`.repeat(6 * 1024);
+		const { actions, backend } = setup({ "dump.ndjson": `${filler}{"file":"keyhole://main/${key}"}\n` });
 		await backend.put(`trash/2026-10-01/${key}`, bytes("export"));
 		await actions.emptyTrash(0);
 		expect(backend.text(key)).toBe("export");
@@ -255,5 +257,33 @@ describe("Codex regression, third pass", () => {
 		};
 		await actions.emptyTrash(0);
 		expect(backend.text(`trash/2026-10-01/${lateKey}`)).toBe("late");
+	});
+});
+
+describe("Codex regression, fourth pass", () => {
+	it("never deletes a key another device may be moving a file into (today's folder)", async () => {
+		const key = await keyFor("fresh", "fresh.pdf");
+		const { actions, backend } = setup({});
+		const todayKey = `trash/${TODAY}/${key}`;
+		await backend.put(todayKey, bytes("fresh"));
+		await actions.emptyTrash(0);
+		expect(backend.text(todayKey)).toBe("fresh");
+	});
+
+	it("clean-up does not remove a file re-linked while it waited for arriving notes", async () => {
+		const key = await keyFor("relinked", "relinked.pdf");
+		const { actions, backend, vault } = setup({}, { trashEnabled: false });
+		await backend.put(key, bytes("relinked"));
+		// The link arrives during the removal attempt itself is covered by quiet(); here it
+		// arrives as a note before the removal: the file must stay.
+		vault.arrive("New.md", `![r](keyhole://main/${key})`);
+		const linked = new Set<string>();
+		await actions.watchingLinks(linked, async (watch) => {
+			vault.arrive("New.md", `![r](keyhole://main/${key})`);
+			expect(watch.quiet()).toBe(false); // still being read: nothing may be removed now
+			await watch.settled();
+			expect(linked.has(key)).toBe(true);
+		});
+		expect(backend.text(key)).toBe("relinked");
 	});
 });

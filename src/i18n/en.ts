@@ -410,7 +410,7 @@ export const en = {
 	"trash.nothing": "Keyhole: the trash is empty.",
 	"trash.confirm.title": "Empty the trash?",
 	"trash.confirm.text":
-		"1 file ({size}) will be deleted from your storage for good. If a note in this vault still links it, it goes back instead. A device that has not synced for a while may still need it; once deleted, it cannot be brought back.|{count} files ({size}) will be deleted from your storage for good. Files that a note in this vault still links go back instead. A device that has not synced for a while may still need some of them; once deleted, they cannot be brought back.",
+		"1 file ({size}) will be deleted from your storage for good. If a note in this vault still links it, it goes back instead. Files moved to the trash today or yesterday always stay until later. A device that has not synced for a while may still need it; once deleted, it cannot be brought back.|{count} files ({size}) will be deleted from your storage for good. Files that a note in this vault still links go back instead, and files moved to the trash today or yesterday always stay until later. A device that has not synced for a while may still need some of them; once deleted, they cannot be brought back.",
 	"trash.confirm": "Delete for good",
 	"trash.emptying": "Keyhole: emptying the trash…",
 	"trash.done": "Keyhole: trash emptied. Deleted: {removed}. Put back because a note still uses them: {restored}.",
