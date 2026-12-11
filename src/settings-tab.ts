@@ -1,6 +1,7 @@
 import { Modal, Notice, PluginSettingTab, Setting, type App, type SettingDefinitionItem } from "obsidian";
 import { exportVaultKey, generateVaultKey, importVaultKey } from "./e2e/format";
 import { t } from "./i18n";
+import { MIN_TRASH_DAYS } from "./trash";
 import type KeyholePlugin from "./main";
 import type { ToolbarMode } from "./toolbar";
 import { bindingId, checkBinding, HTTP_SECRET_ID, S3_SECRET_ID } from "./secrets";
@@ -204,6 +205,33 @@ export class KeyholeSettingTab extends PluginSettingTab {
 					{
 						name: t("settings.alias"),
 						render: (setting) => this.renderAlias(setting),
+					},
+				],
+			},
+			{
+				type: "group",
+				heading: t("settings.trash"),
+				items: [
+					{
+						name: t("settings.trash.enabled"),
+						desc: t("settings.trash.enabled.desc"),
+						control: { type: "toggle", key: "trashEnabled" },
+					},
+					{
+						name: t("settings.trash.auto"),
+						desc: t("settings.trash.auto.desc"),
+						control: { type: "toggle", key: "trashAutoDelete" },
+					},
+					{
+						name: t("settings.trash.days"),
+						desc: t("settings.trash.days.desc", { min: MIN_TRASH_DAYS }),
+						visible: () => s.trashAutoDelete,
+						control: { type: "number", key: "trashAutoDeleteDays", min: MIN_TRASH_DAYS, max: 3650 },
+					},
+					{
+						name: t("settings.trash.empty"),
+						desc: t("settings.trash.empty.desc"),
+						action: () => void this.plugin.files.confirmEmptyTrash(),
 					},
 				],
 			},

@@ -10,6 +10,7 @@ import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
 import { recentlyUsedKeys } from "./dedup";
+import { listTrash, moveToTrash, planTrash, relocate, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
 
 export interface FilesContext {
 	app: App;
@@ -20,6 +21,8 @@ export interface FilesContext {
 	uploader: Uploader;
 	/** Encryption is on and this device has the vault's key. */
 	canEncrypt: () => boolean;
+	/** Brings missing files back from the trash; told to forget its caches when the trash changes. */
+	healer: TrashHealer;
 }
 
 /** Files uploaded more recently than this are never offered for clean-up: other devices may not have synced the notes that use them yet. */
@@ -29,6 +32,9 @@ export const CLEANUP_GRACE_DAYS = 7;
 export function graceCutoff(now: number): number {
 	return now - CLEANUP_GRACE_DAYS * 24 * 3600 * 1000;
 }
+
+/** Files whose text may hold Keyhole links: clean-up and emptying the trash look into all of them. */
+const LINKING_EXTENSIONS = new Set(["md", "canvas", "txt", "excalidraw", "html", "htm", "json", "base"]);
 
 /** Everything you can do with a single Keyhole file: open, copy, download, bring back, delete – plus note- and vault-wide actions. */
 export class FileActions {
@@ -169,12 +175,15 @@ export class FileActions {
 
 	private async confirmDelete(ref: KeyholeRef, note: TFile): Promise<void> {
 		const others = await this.usedIn(ref, note);
+		const trash = this.ctx.settings().trashEnabled;
 		const text =
-			t("files.delete.text", { name: displayName(ref) }) +
-			(others.length ? ` ${t("files.delete.others", { count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })}` : "");
+			t(trash ? "files.delete.trashText" : "files.delete.text", { name: displayName(ref) }) +
+			(others.length
+				? ` ${t(trash ? "files.delete.othersTrash" : "files.delete.others", { count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })}`
+				: "");
 		new ConfirmModal(this.ctx.app, t("files.delete.title"), text, t("files.delete.confirm"), async () => {
 			try {
-				await this.ctx.backend().delete(ref.key);
+				await this.removeFromStorage(ref.key);
 				await this.ctx.resolver.invalidate(ref);
 				await this.ctx.app.vault.process(note, (current) => {
 					let out = current;
@@ -183,24 +192,113 @@ export class FileActions {
 					}
 					return out;
 				});
-				new Notice(t("files.deleted", { name: displayName(ref) }));
+				new Notice(t(trash ? "files.trashed" : "files.deleted", { name: displayName(ref) }));
 			} catch (err) {
 				new Notice(t("notice.error", { message: messageOf(err) }));
 			}
 		}, true).open();
 	}
 
+	/** Moves a file to the trash, or deletes it right away if the trash is turned off. */
+	async removeFromStorage(key: string): Promise<void> {
+		const settings = this.ctx.settings();
+		if (settings.trashEnabled) await moveToTrash(this.ctx.backend(), key, normalizePrefix(settings.keyPrefix));
+		else await this.ctx.backend().delete(key);
+		this.ctx.healer.forget();
+	}
+
+	/** What is in this vault's trash. */
+	async trashContents(): Promise<TrashEntry[]> {
+		return listTrash(this.ctx.backend(), normalizePrefix(this.ctx.settings().keyPrefix));
+	}
+
+	/**
+	 * Deletes files from the trash for good: those older than `minDays` (0: all). Files a note
+	 * in this vault still links are put back instead, and copies whose file is back in place
+	 * but differs are kept. Failures are collected, not thrown.
+	 */
+	async emptyTrash(minDays: number): Promise<{ removed: number; restored: number; failed: string[] }> {
+		const backend = this.ctx.backend();
+		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+		const [objects, referenced] = await Promise.all([this.listOrNothing(prefix), this.referencedKeys()]);
+		const entries = trashEntries(objects, prefix);
+		const inTrash = new Set(entries.map((e) => e.key));
+		const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.size]));
+		const plan = planTrash(entries, referenced, inPlace, Date.now(), minDays);
+		const failed = plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`);
+		let restored = 0;
+		let removed = 0;
+		for (const e of plan.restore) {
+			try {
+				await relocate(backend, e.key, e.original, "copy");
+				restored++;
+			} catch (err) {
+				failed.push(`${e.original} (${messageOf(err)})`);
+			}
+		}
+		for (const e of plan.remove) {
+			try {
+				await backend.delete(e.key);
+				removed++;
+			} catch (err) {
+				failed.push(`${e.original} (${messageOf(err)})`);
+			}
+		}
+		this.ctx.healer.forget();
+		return { removed, restored, failed };
+	}
+
+	private async listOrNothing(prefix: string): Promise<StoredObject[]> {
+		try {
+			return await this.ctx.backend().list(prefix);
+		} catch (err) {
+			if ((err as { status?: number }).status === 404) return [];
+			throw err;
+		}
+	}
+
+	/** "Empty trash" by hand: shows what is there and asks before deleting anything for good. */
+	async confirmEmptyTrash(): Promise<void> {
+		let entries: TrashEntry[];
+		try {
+			entries = await this.trashContents();
+		} catch (err) {
+			new Notice(t("notice.error", { message: messageOf(err) }));
+			return;
+		}
+		if (!entries.length) {
+			new Notice(t("trash.nothing"));
+			return;
+		}
+		const size = formatBytes(entries.reduce((sum, e) => sum + e.size, 0));
+		new ConfirmModal(this.ctx.app, t("trash.confirm.title"), t("trash.confirm.text", { count: entries.length, size }), t("trash.confirm"), async () => {
+			const notice = new Notice(t("trash.emptying"), 0);
+			try {
+				const result = await this.emptyTrash(0);
+				notice.setMessage(
+					t("trash.done", { removed: result.removed, restored: result.restored }) +
+						(result.failed.length ? ` ${t("move.failed", { list: result.failed.join(", ") })}` : ""),
+				);
+			} catch (err) {
+				notice.setMessage(t("notice.error", { message: messageOf(err) }));
+			}
+			window.setTimeout(() => notice.hide(), 10000);
+		}, true).open();
+	}
+
 	/** Collects the keys all notes and canvases in this vault refer to. */
 	async referencedKeys(): Promise<Set<string>> {
 		const { vault } = this.ctx.app;
-		const alias = this.ctx.settings().alias;
 		const keys = new Set<string>();
-		const files = vault.getFiles().filter((f) => f.extension === "md" || f.extension === "canvas");
+		// Generous on purpose: this decides what may be removed. Any storage name counts (a link
+		// written before the name was changed still means this file), and so do text formats
+		// besides notes and canvases.
+		const files = vault.getFiles().filter((f) => LINKING_EXTENSIONS.has(f.extension));
 		for (const file of files) {
 			const text = await vault.cachedRead(file);
 			for (const m of text.matchAll(/keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi)) {
 				const ref = parseUrl(m[0]);
-				if (ref && ref.alias === alias) keys.add(ref.key);
+				if (ref) keys.add(ref.key);
 			}
 		}
 		return keys;
@@ -460,6 +558,7 @@ class CleanupModal extends Modal {
 		});
 		const note = contentEl.createEl("p", { cls: "setting-item-description", text: t("cleanup.explain", { days: CLEANUP_GRACE_DAYS }) });
 		if (!prefix) note.appendText(` ${t("cleanup.noPrefix")}`);
+		this.renderTrash(contentEl);
 
 		new Setting(contentEl).setName(t("cleanup.includeRecent", { days: CLEANUP_GRACE_DAYS })).addToggle((tg) =>
 			tg.setValue(this.includeRecent).onChange((v) => {
@@ -509,24 +608,43 @@ class CleanupModal extends Modal {
 
 	private deleteButton: HTMLButtonElement | null = null;
 
+	/** One line about the trash, with a way to empty it. */
+	private renderTrash(contentEl: HTMLElement): void {
+		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+		const entries = trashEntries(this.objects, prefix);
+		if (!entries.length) return;
+		const size = formatBytes(entries.reduce((sum, o) => sum + o.size, 0));
+		new Setting(contentEl)
+			.setName(t("trash.summary", { count: entries.length, size }))
+			.setDesc(t("trash.summary.desc"))
+			.addButton((b) => b.setButtonText(t("settings.trash.empty")).onClick(() => {
+				this.close();
+				void this.actions.confirmEmptyTrash();
+			}));
+	}
+
 	private updateButton(): void {
 		if (!this.deleteButton) return;
 		const bytes = this.objects.filter((o) => this.selected.has(o.key)).reduce((s, o) => s + o.size, 0);
-		this.deleteButton.setText(t("cleanup.delete", { count: this.selected.size, size: formatBytes(bytes) }));
+		const label = this.ctx.settings().trashEnabled ? "cleanup.trash" : "cleanup.delete";
+		this.deleteButton.setText(t(label, { count: this.selected.size, size: formatBytes(bytes) }));
 		this.deleteButton.disabled = this.selected.size === 0;
 	}
 
 	private async deleteSelected(): Promise<void> {
 		const keys = [...this.selected];
 		if (!keys.length) return;
-		new ConfirmModal(this.app, t("cleanup.confirm.title"), t("cleanup.confirm.text", { count: keys.length }), t("files.delete.confirm"), async () => {
-			const notice = new Notice(t("cleanup.deleting", { count: keys.length }), 0);
+		const trash = this.ctx.settings().trashEnabled;
+		const confirmText = t(trash ? "cleanup.confirm.trashText" : "cleanup.confirm.text", { count: keys.length });
+		const confirmButton = t(trash ? "cleanup.confirm.trash" : "files.delete.confirm");
+		new ConfirmModal(this.app, t(trash ? "cleanup.confirm.trashTitle" : "cleanup.confirm.title"), confirmText, confirmButton, async () => {
+			const notice = new Notice(t(trash ? "cleanup.trashing" : "cleanup.deleting", { count: keys.length }), 0);
 			let deleted = 0;
 			const failed: string[] = [];
 			const failedKeys = new Set<string>();
 			for (const key of keys) {
 				try {
-					await this.ctx.backend().delete(key);
+					await this.actions.removeFromStorage(key);
 					await this.ctx.resolver.invalidate({ alias: this.ctx.settings().alias, key });
 					deleted++;
 				} catch (err) {
@@ -534,7 +652,7 @@ class CleanupModal extends Modal {
 					failedKeys.add(key);
 				}
 			}
-			notice.setMessage(t("cleanup.done", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
+			notice.setMessage(t(trash ? "cleanup.trashed" : "cleanup.done", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
 			window.setTimeout(() => notice.hide(), 8000);
 			this.objects = this.objects.filter((o) => !keys.includes(o.key) || failedKeys.has(o.key));
 			this.selected.clear();

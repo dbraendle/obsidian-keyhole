@@ -2,6 +2,7 @@ import { sha256Hex } from "../crypto";
 import { encodeKeyPath, http, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseS3List } from "./listing";
 import { multipartUpload } from "./multipart";
+import { copyObject } from "./s3-copy";
 import type { ByteSource } from "./source";
 import { presignUrl, signHeaders, type Credentials } from "./sigv4";
 import { t } from "../i18n";
@@ -115,6 +116,17 @@ export class S3Backend implements StorageBackend {
 			token = page.next;
 		} while (token);
 		return out;
+	}
+
+	async copy(from: string, to: string): Promise<boolean> {
+		const what = t("storage.moveFailed");
+		try {
+			await copyObject((request) => http(request, what), this.creds, this.config.bucket.trim(), from, this.objectUrl(to));
+		} catch (err) {
+			if (err instanceof StorageError) throw err;
+			throw new StorageError(`${what}: ${err instanceof Error ? err.message : t("error.unknown")}`);
+		}
+		return true;
 	}
 
 	async delete(key: string): Promise<void> {
