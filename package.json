@@ -26,6 +26,7 @@
   "license": "MIT",
   "packageManager": "pnpm@12.18.0",
   "devDependencies": {
+    "@codemirror/view": "6.43.13",
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.19.4",
     "esbuild": "0.28.2",

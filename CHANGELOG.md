@@ -12,6 +12,8 @@
 - An encrypted picture whose link lost its file name on the way into the page (seen on a Mac) showed as a download card with the storage id as name. Keyhole now takes the name from the embed's alt text, so it shows as a picture again, or says clearly that this device lacks the encryption key.
 - The set-up guide no longer opens on its own on a device that already has a storage secret (after an update, or when only the encryption key is missing there). Keyhole says once what is missing and where to add it.
 - WebDAV listings ask for a few folders at a time and skip folders outside what is asked for.
+- Editing view (Live Preview): a click on a Keyhole file card, PDF header or status line places the cursor at the end of its line, so you can keep writing below it. Before, the click went nowhere. Buttons, links, audio and video controls and PDF pages work as before.
+- Editing view: a right click on the bottom-right corner of a Keyhole picture (where Obsidian puts its resize handle) or on the buttons over it opens Keyhole's menu instead of Obsidian's image menu, whose items do nothing for these files.
 
 ## 0.11.6
 
