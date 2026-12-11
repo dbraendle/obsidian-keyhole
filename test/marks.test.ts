@@ -1,6 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { isUploadKey } from "../src/link";
-import { listMarks, mark, markKeyOf, MarkKeeper, MIN_MARK_DAYS, oldMarks, parseMark, SHOWN_DAYS, SHOWN_MAX, stillMarked, unmark, unmarkIfMarked, uploadPrefixOf, type Mark } from "../src/marks";
+import {
+	isKeptMark,
+	listMarks,
+	mark,
+	markKeyOf,
+	MarkKeeper,
+	markState,
+	MarkStuckError,
+	MIN_MARK_DAYS,
+	oldMarks,
+	parseMark,
+	SHOWN_DAYS,
+	SHOWN_MAX,
+	stillMarked,
+	SWEEP_RETRY_MS,
+	SweepRunner,
+	takeBackMark,
+	unmark,
+	unmarkIfMarked,
+	uploadPrefixOf,
+	type Mark,
+	type Timers,
+} from "../src/marks";
 import { bytes, MemoryBackend } from "./memory-backend";
 
 const KEY = "2026/11/0123456789abcdef-photo.jpg";
@@ -102,12 +124,15 @@ describe("marking", () => {
 		};
 		expect(await unmarkIfMarked(backend, KEY)).toBe(false);
 		expect(deletes).toHaveLength(1);
-		// A mark that is there but cannot be deleted is an error the caller decides about.
+		// A mark that is there but cannot be deleted is written over with a kept mark; if that is
+		// refused too, it is an error the caller decides about.
 		const denied = new MemoryBackend();
 		await mark(denied, KEY);
-		denied.delete = async () => {
-			throw Object.assign(new Error("forbidden"), { status: 403 });
-		};
+		denied.refuse = (op) => (op === "delete" ? 403 : undefined);
+		expect(await unmarkIfMarked(denied, KEY)).toBe(true);
+		expect(await markState(denied, markKeyOf(KEY) ?? "")).toBe("kept");
+		await mark(denied, KEY);
+		denied.refuse = (op) => (op === "delete" || op === "put" ? 403 : undefined);
 		await expect(unmarkIfMarked(denied, KEY)).rejects.toThrow();
 	});
 
@@ -310,5 +335,264 @@ describe("showings and the deletion period (Codex, beta.7)", () => {
 		expect(await listMarks(backend, "")).toHaveLength(1); // the cached list still does not know
 		await keeper.sweep(true);
 		expect(await listMarks(backend, "")).toHaveLength(0);
+	});
+});
+
+describe("credentials that may read and write but not delete (Codex, beta.8)", () => {
+	const MARK = markKeyOf(KEY) ?? "";
+	const denyDeletes = (backend: MemoryBackend) => {
+		backend.refuse = (op) => (op === "delete" ? 403 : undefined);
+	};
+	const count = (backend: MemoryBackend, op: string) => backend.calls.filter((c) => c.startsWith(`${op} `)).length;
+
+	it("take a mark back by writing a kept mark over it, which counts as no mark", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(KEY, bytes("photo"));
+		await mark(backend, KEY);
+		expect(backend.text(MARK)).toBe(`keyhole-removed-v1\n${KEY}\n`);
+		denyDeletes(backend);
+		expect(await takeBackMark(backend, KEY)).toBe("kept");
+		expect(backend.text(MARK)).toBe(`keyhole-removed-v1\n${KEY}\nkept\n`);
+		expect(backend.text(KEY)).toBe("photo");
+		// Still listed (the device could not remove it), but no mark any more.
+		const [m] = await listMarks(backend, "");
+		expect(m?.key).toBe(KEY);
+		expect(await stillMarked(backend, m as Mark)).toBe(false);
+		expect(await markState(backend, MARK)).toBe("kept");
+		// Taken back again: read, nothing written.
+		const puts = count(backend, "put");
+		expect(await takeBackMark(backend, KEY)).toBe("kept");
+		expect(count(backend, "put")).toBe(puts);
+		// An upload does not even ask to delete a kept mark.
+		const deletes = count(backend, "delete");
+		expect(await unmarkIfMarked(backend, KEY)).toBe(false);
+		expect(count(backend, "delete")).toBe(deletes);
+		// Marking again writes a plain mark over the kept one.
+		await mark(backend, KEY);
+		expect(await markState(backend, MARK)).toBe("marked");
+	});
+
+	it("only a third line `kept` after the header makes a kept mark (older marks stay marks)", () => {
+		expect(isKeptMark(bytes(`keyhole-removed-v1\n${KEY}\nkept\n`))).toBe(true);
+		expect(isKeptMark(bytes(`keyhole-removed-v1\n${KEY}\n`))).toBe(false);
+		expect(isKeptMark(bytes("mark"))).toBe(false);
+		expect(isKeptMark(bytes(`something-else\n${KEY}\nkept\n`))).toBe(false);
+	});
+
+	it("reject when the storage refuses both deleting and writing the mark, and when it cannot be reached", async () => {
+		const backend = new MemoryBackend();
+		await mark(backend, KEY);
+		backend.refuse = (op) => (op === "delete" || op === "put" ? 403 : undefined);
+		await expect(takeBackMark(backend, KEY)).rejects.toBeInstanceOf(MarkStuckError);
+		expect(await markState(backend, MARK)).toBe("marked");
+		// No answer at all: not a refusal, so no kept mark is tried (tried again later).
+		backend.refuse = () => "offline";
+		const puts = count(backend, "put");
+		await expect(takeBackMark(backend, KEY)).rejects.not.toBeInstanceOf(MarkStuckError);
+		expect(count(backend, "put")).toBe(puts);
+	});
+
+	it("a device showing the file writes the kept mark once, and does not loop on it while it is listed", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(KEY, bytes("photo"));
+		let clock = NOW;
+		backend.now = clock;
+		await mark(backend, KEY);
+		denyDeletes(backend);
+		const keeper = new MarkKeeper(() => backend, () => "", () => clock);
+		clock += 60 * 1000;
+		keeper.used(KEY);
+		await settle();
+		await settle();
+		expect(await markState(backend, MARK)).toBe("kept");
+		expect(count(backend, "put")).toBe(3); // the file and the mark, then the kept mark
+		const deletes = count(backend, "delete");
+		for (let i = 0; i < 3; i++) expect(await keeper.sweep(true)).toBe(true);
+		expect(count(backend, "put")).toBe(3);
+		expect(count(backend, "delete")).toBe(deletes);
+		// After a restart it asks once more (the delete is refused), sees the kept mark, writes nothing.
+		const restarted = new MarkKeeper(() => backend, () => "", () => clock);
+		restarted.used(KEY);
+		await settle();
+		await settle();
+		expect(await restarted.sweep(true)).toBe(true);
+		expect(count(backend, "put")).toBe(3);
+		expect(count(backend, "delete")).toBe(deletes + 1);
+		// Marked again later and shown again: taken back again.
+		clock += 10 * 60 * 1000;
+		backend.now = clock;
+		await mark(backend, KEY);
+		clock += 10 * 60 * 1000;
+		keeper.used(KEY);
+		await settle();
+		await settle();
+		expect(await keeper.sweep(true)).toBe(true);
+		expect(await markState(backend, MARK)).toBe("kept");
+	});
+
+	it("a device that may delete removes a kept mark of a file it shows", async () => {
+		const backend = new MemoryBackend();
+		await mark(backend, KEY);
+		denyDeletes(backend);
+		await takeBackMark(backend, KEY);
+		backend.refuse = undefined;
+		expect(await new MarkKeeper(() => backend, () => "").takeBack(KEY)).toBe(true);
+		expect(await listMarks(backend, "")).toEqual([]);
+	});
+
+	it("say once per file that the mark could not be taken back when the storage refuses both", async () => {
+		const backend = new MemoryBackend();
+		await mark(backend, KEY);
+		await mark(backend, OTHER);
+		backend.refuse = (op) => (op === "delete" || op === "put" ? 403 : undefined);
+		const told: string[] = [];
+		const keeper = new MarkKeeper(() => backend, () => "", () => NOW + 60 * 1000, null, () => SHOWN_DAYS, (key) => told.push(key));
+		keeper.used(KEY);
+		keeper.used(OTHER);
+		await settle();
+		await settle();
+		// Retrying soon would not help: the sweep counts as done.
+		expect(await keeper.sweep(true)).toBe(true);
+		expect(await keeper.sweep(true)).toBe(true);
+		expect(told.sort()).toEqual([KEY, OTHER].sort());
+		expect(await markState(backend, MARK)).toBe("marked");
+	});
+});
+
+describe("sweeps that fail are retried soon (Codex, beta.8)", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+	const fakeTimers = (): Timers => {
+		vi.useFakeTimers();
+		return {
+			set: (callback, ms) => setTimeout(callback, ms) as unknown as number,
+			clear: (id) => clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
+		};
+	};
+	const MIN = 60 * 1000;
+
+	it("sweep says whether the list of marks could be fetched and the marks taken back", async () => {
+		const backend = new MemoryBackend();
+		await mark(backend, KEY);
+		const keeper = new MarkKeeper(() => backend, () => "", () => NOW);
+		backend.fail = true;
+		keeper.used(KEY);
+		await settle();
+		backend.fail = false;
+		// The network is back, the storage not yet (a VPN still connecting): the listing fails.
+		backend.refuse = (op) => (op === "list" ? "offline" : undefined);
+		expect(await keeper.sweep(true)).toBe(false);
+		// Listed, but the mark could not be deleted for lack of an answer: not done either.
+		backend.refuse = (op) => (op === "delete" ? "offline" : undefined);
+		expect(await keeper.sweep(true)).toBe(false);
+		backend.refuse = undefined;
+		expect(await keeper.sweep(true)).toBe(true);
+		expect(await listMarks(backend, "")).toEqual([]);
+	});
+
+	it("tries again after 1, 2 and 5 minutes, then leaves it to the regular check", async () => {
+		const timers = fakeTimers();
+		const calls: [number, boolean][] = [];
+		const start = Date.now();
+		const runner = new SweepRunner(async (fresh) => {
+			calls.push([Date.now() - start, fresh]);
+			return false;
+		}, timers);
+		await runner.run(false);
+		await vi.advanceTimersByTimeAsync(60 * MIN);
+		expect(SWEEP_RETRY_MS).toEqual([MIN, 2 * MIN, 5 * MIN]);
+		expect(calls).toEqual([
+			[0, false],
+			[MIN, true],
+			[3 * MIN, true],
+			[8 * MIN, true],
+		]);
+		expect(runner.retrying).toBe(false);
+	});
+
+	it("stops retrying once a sweep succeeds, and a new trigger starts the retries anew", async () => {
+		const timers = fakeTimers();
+		const results = [false, false, true, false];
+		let calls = 0;
+		const runner = new SweepRunner(async () => results[calls++] ?? false, timers);
+		await runner.run();
+		await vi.advanceTimersByTimeAsync(60 * MIN);
+		expect(calls).toBe(3);
+		expect(runner.retrying).toBe(false);
+		await runner.run(); // fails: retries again
+		expect(runner.retrying).toBe(true);
+		await runner.run(); // a trigger meanwhile replaces the waiting retry, it does not add one
+		expect(vi.getTimerCount()).toBe(1);
+		await vi.advanceTimersByTimeAsync(MIN);
+		expect(calls).toBe(6);
+	});
+
+	it("never runs two sweeps at once", async () => {
+		const timers = fakeTimers();
+		let running = 0;
+		let most = 0;
+		let calls = 0;
+		let release: (ok: boolean) => void = () => undefined;
+		const runner = new SweepRunner(() => {
+			calls++;
+			running++;
+			most = Math.max(most, running);
+			return new Promise<boolean>((resolve) => {
+				release = (ok) => {
+					running--;
+					resolve(ok);
+				};
+			});
+		}, timers);
+		const first = runner.run();
+		void runner.run(); // online event while the start-up sweep still waits for the storage
+		void runner.run(); // and the app comes to the foreground
+		expect(calls).toBe(1);
+		release(false);
+		await first;
+		await vi.advanceTimersByTimeAsync(MIN); // the retry starts and hangs too
+		expect(calls).toBe(2);
+		void runner.run();
+		expect(calls).toBe(2);
+		release(true);
+		await vi.advanceTimersByTimeAsync(60 * MIN);
+		expect(calls).toBe(2);
+		expect(most).toBe(1);
+	});
+
+	it("cleans up its timer when stopped (the plugin unloads)", async () => {
+		const timers = fakeTimers();
+		let calls = 0;
+		const runner = new SweepRunner(async () => {
+			calls++;
+			return false;
+		}, timers);
+		await runner.run();
+		expect(vi.getTimerCount()).toBe(1);
+		runner.stop();
+		expect(vi.getTimerCount()).toBe(0);
+		await runner.run();
+		await vi.advanceTimersByTimeAsync(60 * MIN);
+		expect(calls).toBe(1);
+	});
+
+	it("with the MarkKeeper: a mark the first sweep could not reach is taken back by a retry", async () => {
+		const timers = fakeTimers();
+		const backend = new MemoryBackend();
+		await mark(backend, KEY);
+		const keeper = new MarkKeeper(() => backend, () => "", () => NOW);
+		backend.fail = true;
+		keeper.used(KEY);
+		await vi.advanceTimersByTimeAsync(0);
+		backend.fail = false;
+		backend.refuse = () => "offline"; // online event, but the VPN is not up yet
+		const runner = new SweepRunner((fresh) => keeper.sweep(fresh), timers);
+		await runner.run();
+		expect(runner.retrying).toBe(true);
+		backend.refuse = undefined; // the VPN connects
+		await vi.advanceTimersByTimeAsync(MIN);
+		expect(await listMarks(backend, "")).toEqual([]);
+		expect(runner.retrying).toBe(false);
 	});
 });

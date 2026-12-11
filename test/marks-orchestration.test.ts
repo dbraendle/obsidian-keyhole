@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../src/crypto";
 import { ContentIndex, pointerKey } from "../src/dedup";
 import { FileActions, type FilesContext } from "../src/files";
-import { listMarks, markKeyOf, MarkKeeper } from "../src/marks";
+import { listMarks, markKeyOf, MarkKeeper, markState } from "../src/marks";
 import { DEFAULT_SETTINGS, type KeyholeSettings } from "../src/settings";
 import { Uploader } from "../src/upload";
 import { TFile } from "obsidian";
@@ -142,6 +142,24 @@ describe("deleting marked files: by the age of the mark only", () => {
 		};
 		await env.actions.deleteMarked(30);
 		expect(env.backend.text(key)).toBe("back");
+	});
+
+	it("spares a file a device without delete rights took back with a kept mark, and removes that mark (Codex, beta.8)", async () => {
+		const env = setup({});
+		const key = await markedFile(env, "kept", "kept.pdf", 45);
+		const gone = await markedFile(env, "gone", "gone.pdf", 45);
+		// The phone (no s3:DeleteObject) shows the file just before the laptop deletes.
+		env.backend.refuse = (op) => (op === "delete" ? 403 : undefined);
+		const phone = new MarkKeeper(() => env.backend, () => "");
+		expect(await phone.takeBack(key)).toBe(true);
+		env.backend.refuse = undefined;
+		// The kept mark is still listed (and offered), but it is no mark any more.
+		expect((await listMarks(env.backend, "")).map((m) => m.key).sort()).toEqual([gone, key].sort());
+		const result = await env.actions.deleteMarked(30);
+		expect(result).toEqual({ deleted: 1, kept: 0, failed: [] });
+		expect(env.backend.text(key)).toBe("kept");
+		expect(env.backend.text(gone)).toBeUndefined();
+		expect(await listMarks(env.backend, "")).toEqual([]);
 	});
 
 	it("deletes nothing when the storage does not tell its time", async () => {
@@ -336,14 +354,27 @@ describe("uploads with credentials that may not delete (no s3:DeleteObject)", ()
 		await expect(uploader(env).store(file, "a.txt", false)).resolves.toMatchObject({ ref: { key: first.ref.key } });
 	});
 
-	it("reuse a file that is not marked, and upload anew instead of reusing a marked file they cannot unmark", async () => {
+	it("reuse a file that is not marked, and a marked file whose mark they take back with a kept mark", async () => {
 		const env = setup({}, { dedupUploads: true });
 		const first = await uploader(env).store(new File([bytes("dedup me")], "a.txt", { type: "text/plain" }), "a.txt", false);
 		const attempts = denyDeletes(env.backend);
 		const reused = await uploader(env).store(new File([bytes("dedup me")], "b.txt", { type: "text/plain" }), "b.txt", false);
 		expect(reused.ref.key).toBe(first.ref.key);
 		expect(attempts()).toBe(0);
-		await env.backend.put(markKeyOf(first.ref.key) ?? "", bytes("mark"));
+		const markKey = markKeyOf(first.ref.key) ?? "";
+		await env.backend.put(markKey, bytes("mark"));
+		const again = await uploader(env).store(new File([bytes("dedup me")], "c.txt", { type: "text/plain" }), "c.txt", false);
+		expect(again.ref.key).toBe(first.ref.key);
+		expect(await markState(env.backend, markKey)).toBe("kept");
+	});
+
+	it("upload anew instead of reusing a marked file whose mark they can neither delete nor write over", async () => {
+		const env = setup({}, { dedupUploads: true });
+		const first = await uploader(env).store(new File([bytes("dedup me")], "a.txt", { type: "text/plain" }), "a.txt", false);
+		const markKey = markKeyOf(first.ref.key) ?? "";
+		await env.backend.put(markKey, bytes("mark"));
+		denyDeletes(env.backend);
+		env.backend.refuse = (op, key) => (op === "put" && key === markKey ? 403 : undefined);
 		const fresh = await uploader(env).store(new File([bytes("dedup me")], "c.txt", { type: "text/plain" }), "c.txt", false);
 		expect(fresh.ref.key).not.toBe(first.ref.key);
 		expect(env.backend.text(fresh.ref.key)).toBe("dedup me");

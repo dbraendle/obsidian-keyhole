@@ -15,6 +15,11 @@
  * MIN_MARK_DAYS). The age comes from the storage: the date it gave the mark when it was
  * written, compared with the storage's clock.
  *
+ * A device that may read and write but not delete (S3 credentials without s3:DeleteObject)
+ * cannot remove a mark. It takes the mark back by writing it over with a "kept" mark instead:
+ * the same key, a third line `kept`. A kept mark counts as no mark; "Delete marked files"
+ * removes it with its own rights. Marking the file again writes over it with a plain mark.
+ *
  * Only Keyhole uploads are marked (their key has the shape `{prefix}{yyyy}/{mm}/{name}`).
  * A mark's name can never be an upload key: it lies in `removed/`, one level above where
  * uploads put their month folders, and starts with `<yyyy>-`, not with hex digits.
@@ -32,6 +37,10 @@ const LISTING_TTL_MS = 10 * 60 * 1000;
 /** After a failed listing (offline), how long before trying again. */
 const FAILED_LISTING_TTL_MS = 60 * 1000;
 const MARK_HEADER = "keyhole-removed-v1";
+/** Third line of a mark that a device took back without being allowed to delete it. */
+const KEPT_LINE = "kept";
+/** After a failed sweep (storage not reachable yet, e.g. a VPN still connecting), try again after these delays. */
+export const SWEEP_RETRY_MS = [60 * 1000, 2 * 60 * 1000, 5 * 60 * 1000];
 const NAME = "[0-9a-f]{16}-[A-Za-z0-9._-]+|[0-9a-f]{32}\\.khe";
 const UPLOAD_RE = new RegExp(`^(.*?)(\\d{4})/(\\d{2})/(${NAME})$`);
 const MARK_RE = new RegExp(`^removed/(\\d{4})-(\\d{2})-(${NAME})$`);
@@ -106,24 +115,66 @@ export async function listMarks(backend: StorageBackend, prefix: string): Promis
 	}
 }
 
-/** Marks a file for deletion. Writing the mark again (marked twice) only starts its days anew. */
+/** The text of a mark: `keyhole-removed-v1`, the marked key, and `kept` for a mark taken back. */
+function markText(key: string, kept: boolean): ArrayBuffer {
+	return new TextEncoder().encode(`${MARK_HEADER}\n${key}\n${kept ? `${KEPT_LINE}\n` : ""}`).buffer;
+}
+
+/** Whether a mark's text says it was taken back. Anything else (also an unreadable text) is a mark. */
+export function isKeptMark(data: ArrayBuffer): boolean {
+	const lines = new TextDecoder().decode(data).split("\n");
+	return lines[0] === MARK_HEADER && lines[2] === KEPT_LINE;
+}
+
+/** Marks a file for deletion. Writing the mark again (marked twice, or over a kept mark) only starts its days anew. */
 export async function mark(backend: StorageBackend, key: string): Promise<void> {
 	const markKey = markKeyOf(key);
 	if (!markKey) throw new NotAnUploadError(key);
-	await backend.put(markKey, new TextEncoder().encode(`${MARK_HEADER}\n${key}\n`).buffer, "text/plain");
+	await backend.put(markKey, markText(key, false), "text/plain");
 }
 
-/** Takes a mark back. Resolves to false if the storage says there was none (S3 does not tell). */
-export async function unmark(backend: StorageBackend, key: string): Promise<boolean> {
+/** Neither deleting a mark nor writing a kept mark over it worked: the file may still be deleted elsewhere. */
+export class MarkStuckError extends Error {
+	constructor(
+		readonly key: string,
+		cause: unknown,
+	) {
+		super(`The mark of ${key} could not be taken back`, { cause });
+		this.name = "MarkStuckError";
+	}
+}
+
+/**
+ * Takes a mark back: deletes it, or, where the storage refuses that (credentials that may not
+ * delete), writes a kept mark over it. "none": the storage says there was no mark (S3 does not
+ * tell). Rejects with MarkStuckError if the storage refused both, and with the storage's error
+ * if it could not be reached (no answer at all: try again later).
+ */
+export async function takeBackMark(backend: StorageBackend, key: string): Promise<"removed" | "kept" | "none"> {
 	const markKey = markKeyOf(key);
-	if (!markKey) return false;
+	if (!markKey) return "none";
 	try {
 		await backend.delete(markKey);
-		return true;
+		return "removed";
 	} catch (err) {
-		if (statusOf(err) === 404) return false;
-		throw err;
+		const status = statusOf(err);
+		if (status === 404) return "none";
+		if (status === undefined) throw err;
 	}
+	// Refused (403, 405 …). Taken back like this before: nothing to write.
+	const state = await markState(backend, markKey).catch(() => "marked" as const);
+	if (state !== "marked") return state === "kept" ? "kept" : "none";
+	try {
+		await backend.put(markKey, markText(key, true), "text/plain");
+		return "kept";
+	} catch (err) {
+		throw new MarkStuckError(key, err);
+	}
+}
+
+/** Takes a mark back (see takeBackMark). Resolves to false if the storage says there was none (S3 does not tell). */
+export async function unmark(backend: StorageBackend, key: string): Promise<boolean> {
+	return (await takeBackMark(backend, key)) !== "none";
 }
 
 /**
@@ -135,25 +186,35 @@ export async function unmark(backend: StorageBackend, key: string): Promise<bool
 export async function unmarkIfMarked(backend: StorageBackend, key: string): Promise<boolean> {
 	const markKey = markKeyOf(key);
 	if (!markKey) return false;
+	let data: ArrayBuffer;
 	try {
-		await backend.get(markKey);
+		data = await backend.get(markKey);
 	} catch (err) {
 		const status = statusOf(err);
 		if (status === 404 || status === 403) return false;
 		throw err;
 	}
+	// Taken back already by a device that may not delete: nothing to do.
+	if (isKeptMark(data)) return false;
 	return unmark(backend, key);
 }
 
-/** Whether the mark is still there right now (read, not listed: cheap on every backend). */
-export async function stillMarked(backend: StorageBackend, mark: Mark): Promise<boolean> {
+/**
+ * What lies at a mark's key right now (read, not listed: cheap on every backend): a mark, a
+ * mark taken back ("kept"), or nothing.
+ */
+export async function markState(backend: StorageBackend, markKey: string): Promise<"marked" | "kept" | "none"> {
 	try {
-		await backend.get(mark.markKey);
-		return true;
+		return isKeptMark(await backend.get(markKey)) ? "kept" : "marked";
 	} catch (err) {
-		if (statusOf(err) === 404) return false;
+		if (statusOf(err) === 404) return "none";
 		throw err;
 	}
+}
+
+/** Whether the mark is still there right now, and not taken back. */
+export async function stillMarked(backend: StorageBackend, mark: Mark): Promise<boolean> {
+	return (await markState(backend, mark.markKey)) === "marked";
 }
 
 /**
@@ -194,12 +255,21 @@ const SHOWN_SKEW_MS = 15 * 60 * 1000;
  * (at least SHOWN_DAYS and longer than the deletion period, at most SHOWN_MAX). Every time it fetches the list of marks, it takes back the
  * marks of remembered files shown after the mark was written. A file shown only before it was
  * marked keeps its mark: marking it was the later decision.
+ *
+ * A device that may not delete writes kept marks instead (see takeBackMark). Those are still
+ * listed, so it remembers which ones it wrote and reads them before acting again, instead of
+ * writing them anew with every list. If it can neither delete nor write a mark, it says so
+ * once per file (`onStuck`).
  */
 export class MarkKeeper {
-	private readonly listings = new Map<string, { at: number; ttl: number; marks: Promise<Map<string, Mark>> }>();
+	private readonly listings = new Map<string, { at: number; ttl: number; complete: boolean; marks: Promise<Map<string, Mark>> }>();
 	/** Files this device showed, with when (device clock), oldest first. */
 	private shownAt: Map<string, number> | null = null;
 	private saveQueued = false;
+	/** Files whose mark this device wrote over with a kept mark (it may not delete). */
+	private readonly keptHere = new Set<string>();
+	/** Files this device could not take the mark back for, already told about. */
+	private readonly stuckTold = new Set<string>();
 
 	constructor(
 		private readonly backend: () => StorageBackend,
@@ -211,6 +281,8 @@ export class MarkKeeper {
 		 * period: a showing must not be forgotten before the mark it should take back is due.
 		 */
 		private readonly keepDays: () => number = () => SHOWN_DAYS,
+		/** A mark could be neither deleted nor written over: called once per file. */
+		private readonly onStuck: (key: string) => void = () => undefined,
 	) {}
 
 	private keepMs(): number {
@@ -229,23 +301,30 @@ export class MarkKeeper {
 		const prefix = uploadPrefixOf(key, this.prefix());
 		const marked = await this.marked(prefix);
 		if (!marked.has(key)) return false;
-		const removed = await unmark(this.backend(), key);
-		marked.delete(key);
-		return removed;
+		return this.release(key, marked);
 	}
 
 	/**
 	 * Checks the files this device showed against the marks, once per prefix (from the cached
 	 * list if it is fresh). For start-up: files shown offline last time are unmarked now.
+	 * Resolves to false if a list could not be fetched or a mark could not be taken back for
+	 * now (worth trying again soon); never rejects.
 	 */
-	async sweep(fresh = false): Promise<void> {
+	async sweep(fresh = false): Promise<boolean> {
 		const prefixes = new Set([...this.shown().keys()].map((key) => uploadPrefixOf(key, "")));
+		let ok = true;
 		for (const prefix of prefixes) {
 			// Back online, back in the foreground, or on the regular check: ask the storage now,
 			// not a list from before (it may predate the mark, or be the failed offline attempt).
 			if (fresh) this.listings.delete(prefix);
-			await this.marked(prefix).catch(() => undefined);
+			try {
+				await this.marked(prefix);
+				if (this.listings.get(prefix)?.complete === false) ok = false;
+			} catch {
+				ok = false;
+			}
 		}
+		return ok;
 	}
 
 	/** This device marked `key`: its earlier showings here no longer count against the mark. */
@@ -312,23 +391,62 @@ export class MarkKeeper {
 		});
 	}
 
-	/** Takes back the marks of remembered files under `prefix` that were shown after they were marked. */
-	private async sweepWith(prefix: string, marks: Map<string, Mark>): Promise<void> {
+	/**
+	 * Takes back the mark of `key` (listed in `marks`); true if one was taken back. A kept mark
+	 * this device wrote is read first and left alone while it is still kept. Rejects if the mark
+	 * could not be taken back (MarkStuckError: told once).
+	 */
+	private async release(key: string, marks: Map<string, Mark>): Promise<boolean> {
+		const backend = this.backend();
+		const markKey = markKeyOf(key);
+		if (!markKey) return false;
+		if (this.keptHere.has(key)) {
+			const state = await markState(backend, markKey);
+			if (state !== "marked") {
+				marks.delete(key);
+				if (state === "none") this.keptHere.delete(key);
+				return false;
+			}
+			// Marked again since: take it back again.
+			this.keptHere.delete(key);
+		}
+		try {
+			const result = await takeBackMark(backend, key);
+			marks.delete(key);
+			if (result === "kept") this.keptHere.add(key);
+			return result !== "none";
+		} catch (err) {
+			if (err instanceof MarkStuckError && !this.stuckTold.has(key)) {
+				this.stuckTold.add(key);
+				this.onStuck(key);
+			}
+			throw err;
+		}
+	}
+
+	/**
+	 * Takes back the marks of remembered files under `prefix` that were shown after they were
+	 * marked. False if one could not be taken back for now (not reachable: worth trying again
+	 * soon); a mark the storage refuses to take back (told once) does not count.
+	 */
+	private async sweepWith(prefix: string, marks: Map<string, Mark>): Promise<boolean> {
 		const due = [...this.shown()].filter(([key, at]) => {
 			const m = marks.get(key);
 			// A mark without a date may be younger than any showing: take it back.
 			return m !== undefined && uploadPrefixOf(key, "") === prefix && (m.markedAt === 0 || at >= m.markedAt - SHOWN_SKEW_MS);
 		});
-		await Promise.all(
+		const results = await Promise.all(
 			due.map(async ([key]) => {
 				try {
-					await unmark(this.backend(), key);
-					marks.delete(key);
-				} catch {
+					await this.release(key, marks);
+					return true;
+				} catch (err) {
 					// Tried again with the next list.
+					return err instanceof MarkStuckError;
 				}
 			}),
 		);
+		return results.every(Boolean);
 	}
 
 	private marked(prefix: string): Promise<Map<string, Mark>> {
@@ -337,10 +455,11 @@ export class MarkKeeper {
 		const entry = {
 			at: this.now(),
 			ttl: LISTING_TTL_MS,
+			complete: true,
 			marks: Promise.resolve().then(async () => {
 				const list = await listMarks(this.backend(), prefix);
 				const marks = new Map(list.map((m) => [m.key, m]));
-				await this.sweepWith(prefix, marks);
+				entry.complete = await this.sweepWith(prefix, marks);
 				return marks;
 			}),
 		};
@@ -350,5 +469,76 @@ export class MarkKeeper {
 		});
 		this.listings.set(prefix, entry);
 		return entry.marks;
+	}
+}
+
+/** Timers, so tests can drive them (Obsidian: the window's). */
+export interface Timers {
+	set(callback: () => void, ms: number): number;
+	clear(id: number): void;
+}
+
+const windowTimers: Timers = {
+	set: (callback, ms) => window.setTimeout(callback, ms),
+	clear: (id) => window.clearTimeout(id),
+};
+
+/**
+ * Runs the MarkKeeper's sweeps, and when one fails (the network is back but the storage is not
+ * reachable yet, e.g. a VPN still connecting), tries again after SWEEP_RETRY_MS (1, 2 and
+ * 5 minutes); after that the regular check takes over. A sweep that succeeds stops the retries.
+ * Never runs two sweeps at once: a request while one runs is left to that one's outcome.
+ */
+export class SweepRunner {
+	private timer: number | null = null;
+	private running = false;
+	private stopped = false;
+
+	constructor(
+		private readonly sweep: (fresh: boolean) => Promise<boolean>,
+		private readonly timers: Timers = windowTimers,
+		private readonly delays: readonly number[] = SWEEP_RETRY_MS,
+	) {}
+
+	/** Sweeps now (start-up, back online, in the foreground, the regular check); retries start anew on failure. */
+	run(fresh = true): Promise<void> {
+		return this.attempt(fresh, 0);
+	}
+
+	/** Whether a retry is waiting (for tests and diagnostics). */
+	get retrying(): boolean {
+		return this.timer !== null;
+	}
+
+	/** Cancels a waiting retry and runs nothing more (the plugin unloads). */
+	stop(): void {
+		this.stopped = true;
+		this.cancel();
+	}
+
+	private cancel(): void {
+		if (this.timer !== null) this.timers.clear(this.timer);
+		this.timer = null;
+	}
+
+	private async attempt(fresh: boolean, retry: number): Promise<void> {
+		if (this.stopped || this.running) return;
+		this.cancel();
+		this.running = true;
+		let ok: boolean;
+		try {
+			ok = await this.sweep(fresh);
+		} catch {
+			ok = false;
+		} finally {
+			this.running = false;
+		}
+		if (ok || this.stopped) return;
+		const delay = this.delays[retry];
+		if (delay === undefined) return;
+		this.timer = this.timers.set(() => {
+			this.timer = null;
+			void this.attempt(true, retry + 1);
+		}, delay);
 	}
 }

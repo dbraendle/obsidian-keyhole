@@ -11,7 +11,7 @@ import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
 import { danglingPointers, recentlyUsedKeys } from "./dedup";
-import { listMarks, mark, marksIn, MIN_MARK_DAYS, NotAnUploadError, oldMarks, stillMarked, unmark, type Mark, type MarkKeeper } from "./marks";
+import { listMarks, mark, markState, marksIn, MIN_MARK_DAYS, NotAnUploadError, oldMarks, unmark, type Mark, type MarkKeeper } from "./marks";
 
 export interface FilesContext {
 	app: App;
@@ -248,7 +248,8 @@ export class FileActions {
 	 * confirmed; `backend` and `prefix` are the ones they were listed from (a settings change
 	 * meanwhile must not point the deletion at another storage). A file a note in this vault
 	 * links is not deleted: its mark is taken back. Each mark is read once more right before its
-	 * file is deleted, so one taken back meanwhile by another device spares the file. Notes that
+	 * file is deleted, so one taken back meanwhile by another device spares the file, also one
+	 * written over with a kept mark by a device that may not delete (removed here). Notes that
 	 * sync in or change while this runs are read too, and protect their files from then on.
 	 * A few files are handled at a time; `progress` hears of each one done. Failures are
 	 * collected, not thrown.
@@ -284,7 +285,13 @@ export class FileActions {
 						// Asked again after reading the mark: a note may have arrived meanwhile.
 						let use = await linked(m.key);
 						if (use === false) {
-							if (!(await stillMarked(backend, m))) return;
+							const state = await markState(backend, m.markKey);
+							if (state === "kept") {
+								// Taken back by a device that may not delete: tidy up its kept mark.
+								await deleteOrGone(backend, m.markKey).catch(() => undefined);
+								return;
+							}
+							if (state === "none") return;
 							use = await linked(m.key);
 						}
 						if (use === null) {
