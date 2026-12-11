@@ -294,7 +294,8 @@ export class FileActions {
 			const objects = await this.listOrNothing(prefix);
 			const entries = trashEntries(objects, prefix);
 			const inTrash = new Set(entries.map((e) => e.key));
-			const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.size]));
+			// Sizes in place; unknown ones as NaN, so no decision rests on them.
+			const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.sizeKnown === false ? Number.NaN : o.size]));
 			// The storage's clock, if it tells it: a device clock far ahead must not make fresh
 			// entries look old enough to delete.
 			const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
@@ -390,6 +391,8 @@ export class FileActions {
 				else run.failed.push(`${e.original} (${messageOf(err)})`);
 			}
 		}
+		// A note that arrived unreadable after the last candidate is reported too (it throws).
+		await run.watch.settled();
 		// Files gone for good (no copy left in the trash, none in place): their pointers go.
 		const keptCopies = new Set(run.entries.filter((e) => !gone.has(e.key)).map((e) => e.original));
 		for (const original of new Set(run.entries.filter((e) => gone.has(e.key)).map((e) => e.original))) {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { copyObject, copySource } from "../src/storage/s3-copy";
 import type { SendRequest } from "../src/storage/multipart";
 import { listTrash, moveToTrash, parseTrashKey, planTrash, relocate, TooLargeToCopyError, trashEntries, trashKey, trashPrefixFor, TrashHealer, type TrashEntry } from "../src/trash";
-import { bytes, MemoryBackend } from "./memory-backend";
+import { bytes, MemoryBackend, SEED_ID, trashKeyOf } from "./memory-backend";
 
 const NOW = Date.parse("2026-12-11T15:00:00Z");
 const DAY_MS = 24 * 3600 * 1000;
@@ -10,13 +10,16 @@ const KEY = "2026/11/0123456789abcdef-photo.jpg";
 
 describe("trash keys", () => {
 	it("carry the day and the original key, next to the file's own prefix", () => {
-		expect(trashKey(KEY, "", NOW)).toBe(`trash/2026-12-11/${KEY}`);
-		expect(trashKey(`vault/${KEY}`, "vault/", NOW)).toBe(`vault/trash/2026-12-11/vault/${KEY}`);
+		expect(trashKey(KEY, "", NOW, SEED_ID)).toBe(`trash/2026-12-11/${SEED_ID}/${KEY}`);
+		expect(trashKey(`vault/${KEY}`, "vault/", NOW, SEED_ID)).toBe(`vault/trash/2026-12-11/${SEED_ID}/vault/${KEY}`);
+		// Every move gets a copy id of its own, so a trash key is never reused.
+		expect(trashKey(KEY, "", NOW)).not.toBe(trashKey(KEY, "", NOW));
+		expect(trashKey(KEY, "", NOW)).toMatch(/^trash\/2026-12-11\/[0-9a-z]{9}-[0-9a-z]{8}\//);
 		// The prefix setting changed since the upload: the trash stays next to the file.
-		expect(trashKey(`old/${KEY}`, "new/", NOW)).toBe(`old/trash/2026-12-11/old/${KEY}`);
+		expect(trashKey(`old/${KEY}`, "new/", NOW, SEED_ID)).toBe(`old/trash/2026-12-11/${SEED_ID}/old/${KEY}`);
 		expect(trashPrefixFor("vault/2026/11/0123456789abcdef0123456789abcdef.khe", "")).toBe("vault/");
 		expect(trashPrefixFor("notes/readme.txt", "vault")).toBe("vault/");
-		const entry = parseTrashKey({ key: `vault/trash/2026-12-11/vault/${KEY}`, size: 3, lastModified: 0 }, "vault/");
+		const entry = parseTrashKey({ key: `vault/trash/2026-12-11/${SEED_ID}/vault/${KEY}`, size: 3, lastModified: 0 }, "vault/");
 		expect(entry?.original).toBe(`vault/${KEY}`);
 		expect(entry?.trashedAt).toBe(Date.parse("2026-12-11T00:00:00Z"));
 	});
@@ -24,11 +27,12 @@ describe("trash keys", () => {
 	it("ignore anything that is not this vault's trash", () => {
 		const parse = (key: string, prefix = "") => parseTrashKey({ key, size: 1, lastModified: 0 }, prefix);
 		expect(parse(KEY)).toBeNull();
-		expect(parse(`trash/2026-12-11/${KEY}`, "vault/")).toBeNull();
-		expect(parse(`other/trash/2026-12-11/${KEY}`)).toBeNull();
+		expect(parse(`trash/2026-12-11/${SEED_ID}/${KEY}`, "vault/")).toBeNull();
+		expect(parse(`other/trash/2026-12-11/${SEED_ID}/${KEY}`)).toBeNull();
+		expect(parse(`trash/2026-12-11/${KEY}`)).toBeNull(); // no copy id
 		expect(parse("trash/yesterday/a.jpg")).toBeNull();
-		expect(parse("trash/2026-12-11/../a.jpg")).toBeNull();
-		expect(parse("trash/2026-13-45/a.jpg")).toBeNull();
+		expect(parse(`trash/2026-12-11/${SEED_ID}/../a.jpg`)).toBeNull();
+		expect(parse(`trash/2026-13-45/${SEED_ID}/a.jpg`)).toBeNull();
 	});
 });
 
@@ -65,13 +69,14 @@ describe("relocating", () => {
 			return true;
 		};
 		await moveToTrash(backend, KEY, "", NOW);
-		expect(calls).toEqual([`${KEY} -> trash/2026-12-11/${KEY}`]);
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toMatch(new RegExp(`^${KEY} -> trash/2026-12-11/[0-9a-z]{9}-[0-9a-z]{8}/${KEY}$`));
 
 		const old = new MemoryBackend();
 		await old.put(KEY, bytes("photo"));
 		old.move = async () => false; // a server before MOVE
 		await moveToTrash(old, KEY, "", NOW);
-		expect(old.text(`trash/2026-12-11/${KEY}`)).toBe("photo");
+		expect(old.text(trashKeyOf(old, KEY) ?? "")).toBe("photo");
 		expect(old.objects.has(KEY)).toBe(false);
 	});
 
@@ -99,7 +104,7 @@ describe("relocating", () => {
 		expect(await healer.restore(KEY)).toBe(true);
 		// ... and a desktop trashes it again the same day.
 		await moveToTrash(backend, KEY, "", NOW);
-		expect(backend.text(`trash/2026-12-11/${KEY}`)).toBe("photo");
+		expect(backend.text(trashKeyOf(backend, KEY) ?? "")).toBe("photo");
 	});
 });
 
@@ -113,19 +118,20 @@ describe("occupied targets (Codex review)", () => {
 		expect(backend.text("elsewhere.jpg")).toBe("other");
 	});
 
-	it("puts another version of the same key into a second folder for the day", async () => {
+	it("never reuses a trash key: another version of the same key gets a copy of its own", async () => {
 		const backend = new MemoryBackend();
-		await backend.put(`trash/2026-12-11/${KEY}`, bytes("first version"));
+		await backend.put(`trash/2026-12-11/${SEED_ID}/${KEY}`, bytes("first version"));
 		await backend.put(KEY, bytes("second version"));
 		await moveToTrash(backend, KEY, "", NOW);
-		expect(backend.text(`trash/2026-12-11/${KEY}`)).toBe("first version");
-		expect(backend.text(`trash/2026-12-11.2/${KEY}`)).toBe("second version");
-		expect(parseTrashKey({ key: `trash/2026-12-11.2/${KEY}`, size: 1, lastModified: 0 }, "")?.original).toBe(KEY);
+		expect(backend.text(`trash/2026-12-11/${SEED_ID}/${KEY}`)).toBe("first version");
+		const keys = [...backend.objects.keys()].filter((k) => k.endsWith(KEY));
+		expect(keys).toHaveLength(2);
+		expect(keys.map((k) => backend.text(k)).sort()).toEqual(["first version", "second version"]);
 	});
 
 	it("restoring onto a file that is back already changes nothing and counts as done", async () => {
 		const backend = new MemoryBackend();
-		await backend.put(`trash/2026-12-01/${KEY}`, bytes("trash copy"));
+		await backend.put(`trash/2026-12-01/${SEED_ID}/${KEY}`, bytes("trash copy"));
 		const healer = new TrashHealer(() => backend, () => "", () => NOW);
 		await backend.put(KEY, bytes("back already"));
 		expect(await healer.restore(KEY)).toBe(true);
@@ -141,7 +147,7 @@ describe("occupied targets (Codex review)", () => {
 
 	it("shares one restore when two players ask for the same file at once", async () => {
 		const backend = new MemoryBackend();
-		await backend.put(`trash/2026-12-01/${KEY}`, bytes("photo"));
+		await backend.put(`trash/2026-12-01/${SEED_ID}/${KEY}`, bytes("photo"));
 		let moves = 0;
 		backend.move = async (from, to) => {
 			moves++;
@@ -158,9 +164,9 @@ describe("occupied targets (Codex review)", () => {
 describe("self-healing", () => {
 	it("brings the most recent copy back, also from the trash of an older prefix", async () => {
 		const backend = new MemoryBackend();
-		await backend.put(`trash/2026-10-01/${KEY}`, bytes("older"));
-		await backend.put(`trash/2026-12-01/${KEY}`, bytes("newer"));
-		await backend.put(`old/trash/2026-12-01/old/${KEY}`, bytes("old prefix"));
+		await backend.put(`trash/2026-10-01/${SEED_ID}/${KEY}`, bytes("older"));
+		await backend.put(`trash/2026-12-01/000000002-seed0002/${KEY}`, bytes("newer"));
+		await backend.put(`old/trash/2026-12-01/${SEED_ID}/old/${KEY}`, bytes("old prefix"));
 		const healer = new TrashHealer(() => backend, () => "new/", () => NOW);
 		expect(await healer.restore(KEY)).toBe(true);
 		expect(backend.text(KEY)).toBe("newer");
@@ -199,7 +205,7 @@ describe("self-healing", () => {
 
 describe("emptying", () => {
 	const entry = (original: string, day: string, size = 1): TrashEntry =>
-		trashEntries([{ key: `trash/${day}/${original}`, size, lastModified: 0 }], "")[0] as TrashEntry;
+		trashEntries([{ key: `trash/${day}/${SEED_ID}/${original}`, size, lastModified: 0 }], "")[0] as TrashEntry;
 	const none = new Map<string, number>();
 
 	it("puts back what a note still links and only removes what is old enough", () => {
@@ -234,6 +240,20 @@ describe("emptying", () => {
 		// Today's copy stays even by hand: another device may be moving a file into today's folder.
 		expect(byHand.remove).toEqual([leftover, truncated]);
 		expect(byHand.conflicts).toEqual([]);
+	});
+
+	it("a differing copy obeys the two-day rule too, and unknown or zero sizes never delete", () => {
+		const fresh = entry(KEY, "2026-12-11", 3);
+		const zero = entry("2026/01/5555555555555555-zero.jpg", "2026-01-01", 0);
+		const unknown = { ...entry("2026/01/6666666666666666-unknown.jpg", "2026-01-01", 0), sizeKnown: false };
+		const old = entry("2026/01/7777777777777777-old.jpg", "2026-01-01", 4);
+		const inPlace = new Map([
+			[KEY, 9],
+			["2026/01/7777777777777777-old.jpg", Number.NaN], // size in place unknown
+		]);
+		const plan = planTrash([fresh, zero, unknown, old], new Set(), inPlace, NOW, 0);
+		expect(plan.remove).toEqual([]);
+		expect(plan.conflicts).toEqual([fresh, old]);
 	});
 
 	it("counts the age from the end of the day, or from the storage's date if later", () => {

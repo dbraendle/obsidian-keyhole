@@ -27,6 +27,8 @@ const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
 const SETUP_SEEN_KEY = "keyhole-setup-seen";
 /** When this device last emptied the trash on its own (device-local, not synced). */
 const TRASH_RUN_KEY = "keyhole-trash-last-run";
+/** Whether this device empties the trash on its own (device-local, not synced: one device is enough). */
+const TRASH_AUTO_KEY = "keyhole-trash-auto-empty";
 const HOUR_MS = 3600 * 1000;
 
 export default class KeyholePlugin extends Plugin {
@@ -600,7 +602,7 @@ export default class KeyholePlugin extends Plugin {
 	 * files younger than MIN_TRASH_DAYS, and files a note here still links go back instead.
 	 */
 	private async emptyTrashOnSchedule(): Promise<void> {
-		if (!this.settings.trashAutoDelete || !this.secretUsable()) return;
+		if (!this.autoEmptyHere() || !this.secretUsable()) return;
 		const last = Number(this.app.loadLocalStorage(TRASH_RUN_KEY) ?? 0);
 		if (Date.now() - last < 24 * HOUR_MS) return;
 		this.app.saveLocalStorage(TRASH_RUN_KEY, String(Date.now()));
@@ -616,6 +618,18 @@ export default class KeyholePlugin extends Plugin {
 		} catch (err) {
 			console.warn("Keyhole: emptying the trash failed", err);
 		}
+	}
+
+	/**
+	 * Automatic emptying is switched on per device and never synced: if every device emptied,
+	 * they would race each other. One device that runs often is enough.
+	 */
+	autoEmptyHere(): boolean {
+		return this.app.loadLocalStorage(TRASH_AUTO_KEY) === "1";
+	}
+
+	setAutoEmptyHere(on: boolean): void {
+		this.app.saveLocalStorage(TRASH_AUTO_KEY, on ? "1" : null);
 	}
 
 	/** The storage address and account are filled in (they sync with the vault). */

@@ -396,9 +396,9 @@ export const en = {
 	"settings.trash.enabled": "Move deleted files to the trash",
 	"settings.trash.enabled.desc":
 		"Recommended. Keyhole can never know for sure that a file is no longer needed: a note on a device that has not synced for a while, or one written by a script, may still use it. So deleting moves the file to the folder \"trash\" in your storage, and a device that needs it later brings it back on its own. Turned off, files are deleted right away and cannot be brought back.",
-	"settings.trash.auto": "Empty the trash automatically",
+	"settings.trash.auto": "Empty the trash automatically on this device",
 	"settings.trash.auto.desc":
-		"Off by default, and worth thinking twice about: a file deleted from the trash is gone for good, also for a device that has not synced since. Before deleting, Keyhole puts back every file a note in this vault still links. It runs at most once a day per device, about 15 minutes after Obsidian starts. Turn it on only on a device that syncs the whole vault: links in folders a device does not sync do not count there.",
+		"Off by default, and worth thinking twice about: a file deleted from the trash is gone for good, also for a device that has not synced since. Before deleting, Keyhole puts back every file a note in this vault still links. Stored on this device only: turn it on on one device that runs often (a computer that is on most days), not on all of them. It runs at most once a day, about 15 minutes after Obsidian starts. Turn it on only on a device that syncs the whole vault: links in folders a device does not sync do not count there.",
 	"settings.trash.days": "Delete from the trash after (days)",
 	"settings.trash.days.desc": "Counted from the day a file was moved to the trash. At least {min} days.",
 	"settings.trash.empty": "Empty trash",

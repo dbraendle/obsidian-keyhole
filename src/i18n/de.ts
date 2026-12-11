@@ -382,9 +382,9 @@ export const de: Record<TextKey, string> = {
 	"settings.trash.enabled": "Gelöschte Dateien in den Papierkorb legen",
 	"settings.trash.enabled.desc":
 		"Empfohlen. Keyhole kann nie sicher wissen, dass eine Datei nicht mehr gebraucht wird: Eine Notiz auf einem Gerät, das länger nicht synchronisiert hat, oder eine, die ein Skript geschrieben hat, kann sie noch nutzen. Deshalb verschiebt Löschen die Datei in den Ordner „trash“ in deinem Speicher, und ein Gerät, das sie später braucht, holt sie von selbst zurück. Ausgeschaltet werden Dateien sofort gelöscht und lassen sich nicht zurückholen.",
-	"settings.trash.auto": "Papierkorb automatisch leeren",
+	"settings.trash.auto": "Papierkorb auf diesem Gerät automatisch leeren",
 	"settings.trash.auto.desc":
-		"Standardmäßig aus, und gut zu überlegen: Eine aus dem Papierkorb gelöschte Datei ist endgültig weg, auch für ein Gerät, das seitdem nicht synchronisiert hat. Vor dem Löschen legt Keyhole jede Datei zurück, auf die eine Notiz in diesem Vault noch verweist. Es läuft höchstens einmal am Tag pro Gerät, etwa 15 Minuten nach dem Start von Obsidian. Schalte es nur auf einem Gerät ein, das den ganzen Vault synchronisiert: Links in Ordnern, die ein Gerät nicht synchronisiert, zählen dort nicht.",
+		"Standardmäßig aus, und gut zu überlegen: Eine aus dem Papierkorb gelöschte Datei ist endgültig weg, auch für ein Gerät, das seitdem nicht synchronisiert hat. Vor dem Löschen legt Keyhole jede Datei zurück, auf die eine Notiz in diesem Vault noch verweist. Gilt nur für dieses Gerät: Schalte es auf einem Gerät ein, das oft läuft (ein Computer, der an den meisten Tagen an ist), nicht auf allen. Es läuft höchstens einmal am Tag, etwa 15 Minuten nach dem Start von Obsidian. Schalte es nur auf einem Gerät ein, das den ganzen Vault synchronisiert: Links in Ordnern, die ein Gerät nicht synchronisiert, zählen dort nicht.",
 	"settings.trash.days": "Aus dem Papierkorb löschen nach (Tagen)",
 	"settings.trash.days.desc": "Gezählt ab dem Tag, an dem eine Datei in den Papierkorb kam. Mindestens {min} Tage.",
 	"settings.trash.empty": "Papierkorb leeren",

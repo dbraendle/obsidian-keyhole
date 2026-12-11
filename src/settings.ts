@@ -57,8 +57,6 @@ export interface KeyholeSettings {
 
 	/** Deleting moves files to the trash in the storage instead of removing them (see trash.ts). */
 	trashEnabled: boolean;
-	/** Empty the trash on its own. Off by default: a file removed from the trash is gone for good. */
-	trashAutoDelete: boolean;
 	/** Age in the trash after which the automatic run removes a file; never less than MIN_TRASH_DAYS. */
 	trashAutoDeleteDays: number;
 
@@ -117,7 +115,6 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	fallbackToLocal: true,
 
 	trashEnabled: true,
-	trashAutoDelete: false,
 	trashAutoDeleteDays: 90,
 
 	e2eEnabled: false,

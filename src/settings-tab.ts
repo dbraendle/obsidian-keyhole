@@ -220,12 +220,19 @@ export class KeyholeSettingTab extends PluginSettingTab {
 					{
 						name: t("settings.trash.auto"),
 						desc: t("settings.trash.auto.desc"),
-						control: { type: "toggle", key: "trashAutoDelete" },
+						render: (setting) => {
+							setting.addToggle((toggle) =>
+								toggle.setValue(this.plugin.autoEmptyHere()).onChange((on) => {
+									this.plugin.setAutoEmptyHere(on);
+									this.refreshDomState();
+								}),
+							);
+						},
 					},
 					{
 						name: t("settings.trash.days"),
 						desc: t("settings.trash.days.desc", { min: MIN_TRASH_DAYS }),
-						visible: () => s.trashAutoDelete,
+						visible: () => this.plugin.autoEmptyHere(),
 						control: { type: "number", key: "trashAutoDeleteDays", min: MIN_TRASH_DAYS, max: 3650 },
 					},
 					{

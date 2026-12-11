@@ -22,9 +22,9 @@ import { isValidKey, normalizePrefix } from "./link";
 import { mimeOf } from "./mime";
 import { sizeWithin, type StorageBackend, type StoredObject } from "./storage/backend";
 
-// A day, optionally with ".2", ".3" … when another version of the same key was trashed that day.
-const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})(?:\.(\d{1,2}))?\/(.+)$/;
-const MAX_SAME_DAY = 99;
+// trash/<day>/<copy id>/<original key>. The copy id is unique, so a trash key is never reused:
+// deleting a key can only ever remove the one copy that was checked.
+const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})\/([0-9a-z]{9}-[0-9a-z]{8})\/(.+)$/;
 /** Entries from the last this many days (today included) are never deleted for good. */
 export const KEEP_RECENT_DAYS = 2;
 const DAY_MS = 24 * 3600 * 1000;
@@ -40,13 +40,19 @@ export interface TrashEntry extends StoredObject {
 	original: string;
 	/** When it was moved there (UTC midnight, ms). */
 	trashedAt: number;
-	/** Which folder of that day: 1 for "<day>", 2 for "<day>.2" … (later folders are newer). */
-	sequence: number;
+	/** The copy's unique id; it starts with the time of the move, so later ids sort later. */
+	copyId: string;
 }
 
 /** True if `a` went to the trash after `b`. */
 export function newerThan(a: TrashEntry, b: TrashEntry): boolean {
-	return a.trashedAt !== b.trashedAt ? a.trashedAt > b.trashedAt : a.sequence > b.sequence;
+	return a.trashedAt !== b.trashedAt ? a.trashedAt > b.trashedAt : a.copyId > b.copyId;
+}
+
+/** A new copy id: the time in base 36 (sortable), then 8 random characters. */
+export function newCopyId(now = Date.now()): string {
+	const random = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => (b % 36).toString(36)).join("");
+	return `${now.toString(36).padStart(9, "0")}-${random}`;
 }
 
 function isoDay(time: number): string {
@@ -59,8 +65,8 @@ export function trashPrefixFor(key: string, fallback: string): string {
 	return m ? (m[1] ?? "") : normalizePrefix(fallback);
 }
 
-export function trashKey(key: string, prefix: string, now: number, attempt = 1): string {
-	return `${trashPrefixFor(key, prefix)}trash/${isoDay(now)}${attempt > 1 ? `.${attempt}` : ""}/${key}`;
+export function trashKey(key: string, prefix: string, now: number, copyId = newCopyId(now)): string {
+	return `${trashPrefixFor(key, prefix)}trash/${isoDay(now)}/${copyId}/${key}`;
 }
 
 /** Copying a file this large through the device is refused (phones run out of memory). */
@@ -75,10 +81,10 @@ export class TooLargeToCopyError extends Error {
 export function parseTrashKey(object: StoredObject, prefix: string): TrashEntry | null {
 	if (!object.key.startsWith(prefix)) return null;
 	const m = TRASH_RE.exec(object.key.slice(prefix.length));
-	if (!m?.[1] || !m[3] || !isValidKey(m[3])) return null;
+	if (!m?.[1] || !m[2] || !m[3] || !isValidKey(m[3])) return null;
 	const trashedAt = Date.parse(`${m[1]}T00:00:00Z`);
 	if (Number.isNaN(trashedAt)) return null;
-	return { ...object, original: m[3], trashedAt, sequence: m[2] ? Number(m[2]) : 1 };
+	return { ...object, original: m[3], trashedAt, copyId: m[2] };
 }
 
 export function trashEntries(objects: StoredObject[], prefix: string): TrashEntry[] {
@@ -120,8 +126,9 @@ export async function relocate(
 }
 
 /**
- * Moves a file to today's trash folder. If another version of the same key went to the
- * trash today already (the storage reports a conflict), it goes to "<day>.2", "<day>.3" …
+ * Moves a file into today's trash folder, under a copy id of its own: nothing else is ever
+ * at that key, and no later move reuses it. (A conflict is practically impossible; one is
+ * retried once with another id.)
  */
 export async function moveToTrash(
 	backend: StorageBackend,
@@ -132,10 +139,10 @@ export async function moveToTrash(
 ): Promise<void> {
 	for (let attempt = 1; ; attempt++) {
 		try {
-			await relocate(backend, key, trashKey(key, prefix, now, attempt), "move", maxDeviceCopyBytes);
+			await relocate(backend, key, trashKey(key, prefix, now), "move", maxDeviceCopyBytes);
 			return;
 		} catch (err) {
-			if ((err as { status?: number }).status !== 409 || attempt >= MAX_SAME_DAY) throw err;
+			if ((err as { status?: number }).status !== 409 || attempt >= 2) throw err;
 		}
 	}
 }
@@ -247,7 +254,9 @@ export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlac
 	// Never anything from today or yesterday (by the storage's clock), not even by hand: other
 	// devices move files into today's folder, so a key that is being deleted can never be the
 	// one another device is moving a file into right now. Two days cover midnight.
-	const old = (e: TrashEntry) => age(e) >= Math.max(minDays, KEEP_RECENT_DAYS - 1) * DAY_MS;
+	// And never a copy whose size is unknown or reported as 0: there is nothing to go by.
+	const sizeKnown = (e: TrashEntry) => e.sizeKnown !== false && e.size > 0;
+	const old = (e: TrashEntry) => sizeKnown(e) && age(e) >= Math.max(minDays, KEEP_RECENT_DAYS - 1) * DAY_MS;
 	const newest = new Map<string, TrashEntry>();
 	for (const e of entries) {
 		const seen = newest.get(e.original);
@@ -257,8 +266,10 @@ export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlac
 		const size = inPlace.get(e.original);
 		if (size !== undefined) {
 			// The file is back in place. A copy of the same size is a leftover (one key, one content)
-			// and ages out like anything else; a different one is kept unless emptied by hand.
-			if (e.size !== size) (minDays === 0 ? plan.remove : plan.conflicts).push(e);
+			// and ages out like anything else. A different one (or one whose size in place is
+			// unknown, NaN) is kept, except emptied by hand when it is old enough: the rules for
+			// fresh entries and unknown sizes hold here too.
+			if (!Number.isFinite(size) || e.size !== size) (minDays === 0 && Number.isFinite(size) && old(e) ? plan.remove : plan.conflicts).push(e);
 			else if (old(e)) plan.remove.push(e);
 		} else if (referenced.has(e.original) && newest.get(e.original) === e) {
 			plan.restore.push(e);
