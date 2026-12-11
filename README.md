@@ -51,7 +51,7 @@ Manual install: download `main.js`, `manifest.json` and `styles.css` from the [l
 
 ## Setup
 
-The first time you enable Keyhole, a **set-up guide** opens and goes through it step by step: connect your storage and test it, choose what is uploaded, decide about encryption, place the upload button (on phones) and move the attachments you already have. You can leave it at any point and open it again from the settings or the command palette. On a second device that already has the vault's settings, a short version only asks for what never syncs: the secret and, if you use encryption, the key.
+The first time you enable Keyhole, a **set-up guide** opens and goes through it step by step: connect your storage, choose this vault's folder in it, test it, choose what is uploaded, decide about encryption, place the upload button (on phones) and move the attachments you already have. You can leave it at any point and open it again from the settings or the command palette. On a second device that already has the vault's settings, a short version only asks for what never syncs: the secret and, if you use encryption, the key.
 
 The same by hand:
 
@@ -60,6 +60,17 @@ The same by hand:
 3. Enter the endpoint, bucket and access key ID, or your server URL.
 4. Paste the **Secret access key** (or **Token or password**) and press **Save**. It is stored in this device's keychain, not in the vault, so do this once on every device.
 5. Click **Test connection**.
+6. Under **Uploads**, set the **Folder in storage**, for example the vault's name.
+
+### Folder in storage
+
+Every vault needs a folder of its own in the storage (the setting *Folder in storage*, a key prefix such as `my-vault/`). Uploads, the pointers of "Store each file only once" (`index/`), the marks for deletion (`removed/`) and the encryption fingerprint (`keyhole-vault.json`) all go into it. Without one, two vaults in the same bucket see each other's uploads, and clean-up in one vault can mark, and later delete, files the other still uses. The set-up guide asks for it and suggests the vault's name; the setting cannot be emptied.
+
+Vaults set up with an earlier version may have no folder. Keyhole does not change that on its own: it says so once on each device, at the setting, and in the clean-up and delete dialogs. To set one:
+
+- **Changing it only affects new uploads.** Files keep the key they were uploaded with, so every existing link keeps working, on every device.
+- **Clean-up, the file overview and "Delete marked files" only see the folder that is set.** Files uploaded before stay where they are; Keyhole no longer lists them for clean-up. Files marked under the earlier folder keep their marks there, and deleting does not reach them.
+- Set the same folder on all devices (it syncs with the plugin settings).
 
 ### Cloudflare R2 example
 
@@ -101,7 +112,7 @@ To move everything at once, open the **File overview** and press **Move all**: e
 
 ### Keeping the storage tidy
 
-Deleting a link does not delete the file. **Clean up storage** compares your storage with the notes of this vault and lists files no note uses anymore; you pick which ones to mark for deletion. Only files that Keyhole uploaded under this vault's key prefix are listed, never other files in the same bucket. Files from the last 7 days are hidden by default, because notes on other devices may not have synced yet.
+Deleting a link does not delete the file. **Clean up storage** compares your storage with the notes of this vault and lists files no note uses anymore; you pick which ones to mark for deletion. Only files that Keyhole uploaded under this vault's folder in storage are listed, never other files in the same bucket. Files from the last 7 days are hidden by default, because notes on other devices may not have synced yet.
 
 **Update Keyhole to 0.12 on every device before you clean up, delete marked files, or turn on "Store each file only once".** Keyhole 0.11 and older delete for good when they clean up, they do not know marks, and they do not know that a newer device has linked an old file again (deduplication). That is why "Store each file only once" is off by default in this version.
 
@@ -126,11 +137,11 @@ What this means for you: pick the number of days to be longer than any of your d
 - **Deleting decides by the age of the mark.** A file that only a device unused for longer than the set number of days still links can be gone; so can a file another device shows in the very second it is deleted.
 - **Deleting needs the storage's clock.** The age of a mark is counted by the date your storage gave it and the time your storage reports (its `Date` header), never by the device's clock, which may be off. A storage that does not report its time cannot have marked files deleted from Keyhole.
 - **Only files Keyhole uploaded can be marked.** A link to a file with another kind of name is left alone; remove such a file in your storage yourself.
-- **If the settings change while a clean-up or deleting dialog is open** (another storage or key prefix arrives through sync), Keyhole changes nothing and asks you to open the dialog again.
-- **Changing the key prefix:** files marked under an earlier prefix keep their marks in `<old prefix>/removed/`; deleting does not reach them.
+- **If the settings change while a clean-up or deleting dialog is open** (another storage or folder in storage arrives through sync), Keyhole changes nothing and asks you to open the dialog again.
+- **Changing the folder in storage:** files marked under an earlier folder keep their marks in `<old folder>/removed/`; deleting does not reach them.
 - **Links in hidden folders** (starting with a dot) are not seen by Obsidian, so clean-up and deleting do not count them. Every other file in the vault is read for links, whatever its size, except known media and archive formats (pictures, audio, video, PDF, ZIP …). A very large file of an unusual format is read too, which can make this slow on a phone; skipping files was tried and missed links.
 - **If a note cannot be read,** deleting stops before deleting anything and tells you; try again later.
-- **Several vaults in one storage** need one key prefix each; otherwise clean-up in one vault can mark a file the other still uses (showing it in the other vault takes the mark back, but it is confusing).
+- **Several vaults in one storage** need one folder in storage each; otherwise clean-up in one vault can mark a file the other still uses, and "Delete marked files" can delete it if the other vault does not show it in time. A vault without a folder gets a warning in both dialogs (see [Folder in storage](#folder-in-storage)).
 
 ### End-to-end encryption (optional)
 
@@ -139,6 +150,14 @@ Without it, your files are private because the bucket is private, but the provid
 1. Open **Settings → Keyhole → Encryption** and choose **End-to-end encryption**.
 2. Keyhole shows a key (`keyhole-key-v1:…`). Save it in your password manager, then paste it back from there. Encryption turns on only after that.
 3. On every other device, paste the same key into the Keyhole settings once.
+
+**One key per vault, guarded by the storage.** The key's fingerprint (not secret: it only tells keys apart) is also written into the storage, as `keyhole-vault.json` in the vault's folder. Plugin settings do not always reach every device; a device without them would otherwise think the vault is unencrypted and offer to create a second key, whose files no other device can read. So before Keyhole creates or accepts a key, it asks the storage:
+
+- If the storage names a key, no new one is created: Keyhole says this vault already uses encryption, takes the fingerprint over into the settings and asks for the existing key ("I already have a key" / "Encryption key"). Only that key is accepted.
+- For vaults encrypted with an earlier version (no `keyhole-vault.json` yet), Keyhole looks for the vault's encrypted files instead: a new key is refused if there are any, and a pasted key is accepted only if it opens them. The first device with the right key writes the file.
+- If the storage cannot be asked (offline), Keyhole changes nothing and asks you to try again; it never creates a key blindly.
+- Before encrypting an upload, Keyhole compares the device's key with the storage's fingerprint (once per session, again after a settings change). If they differ, it refuses instead of encrypting with a key the other devices do not have; keep that device's key ("Show encryption key") and switch *Encrypt new uploads* off there until the keys are sorted out. If the storage cannot be asked, the check against the settings' fingerprint still applies. Reading files never depends on this file.
+- The file belongs to the vault's folder in storage: after changing the folder, the first encrypted upload writes it there again.
 
 What you should know before you turn it on:
 

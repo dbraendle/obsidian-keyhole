@@ -3,7 +3,7 @@ import { OverviewModal } from "./overview";
 import { SetupModal, type SetupMode } from "./setup";
 import { applyToolbarMode, ATTACH_COMMAND_ID, isPlacedAfterAttach, restoreAttach, toolbarMode, UPLOAD_COMMAND_ID, type ToolbarMode } from "./toolbar";
 import { FileCache } from "./cache";
-import { parseUrl, type KeyholeRef } from "./link";
+import { normalizePrefix, parseUrl, type KeyholeRef } from "./link";
 import { Renderer, messageOf } from "./render";
 import { Resolver } from "./resolver";
 import { DEFAULT_SETTINGS, kindsForScope, type KeyholeSettings } from "./settings";
@@ -24,6 +24,8 @@ import { confirmMoveAll } from "./move-all";
 import { MarkKeeper, MIN_MARK_DAYS } from "./marks";
 import { cursorTargetFor, menuTargetFor } from "./embed-target";
 import { placeCursorAfterEmbed } from "./editor-cursor";
+import { judgeKey, writeVaultFile, type KeyJudgement } from "./vault-key";
+import { lacksPrefix } from "./prefix";
 
 const MB = 1024 * 1024;
 const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
@@ -44,6 +46,11 @@ const SWEEP_INTERVAL_MS = 30 * 60 * 1000;
 const DEVICE_USED_KEY = "keyhole-device-used";
 /** Device-local: the vault ids this device used for its keychain entries (see keychain.ts). */
 const VAULT_IDS_KEY = "keyhole-vault-ids";
+/** Device-local: the warning about a vault without a folder in storage was shown. */
+const PREFIX_WARNED_KEY = "keyhole-prefix-warned";
+
+/** Making a key the vault's key: "unchecked" if the storage could not be asked (then nothing changed). */
+export type KeySetupResult = "ok" | "other-key" | "unchecked";
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
@@ -220,7 +227,12 @@ export default class KeyholePlugin extends Plugin {
 			hint.update();
 			this.registerEvent(this.app.workspace.on("window-open", (_win, win) => this.watchWindow(win)));
 			this.reapplyToolbar();
-			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
+			if (!this.offerSetup()) {
+				if (Platform.isMobile) this.offerMobileToolbar();
+				this.warnNoPrefix();
+			}
+			// Records the vault's key in the storage where it is missing, and says so if the storage names another one.
+			void this.verifyStorageKey();
 			// Files shown offline last time: take their marks back now (one listing, reused when showing).
 			void this.keeper.sweep();
 			// And again whenever the device is back online or back in the foreground (a file shown
@@ -377,6 +389,7 @@ export default class KeyholePlugin extends Plugin {
 	/** Called by the settings tab after every change. */
 	onSettingsChanged(): void {
 		this.backend = null;
+		this.storageKeyCheck = null;
 		this.keeper.forget();
 		this.resolver.reset();
 		this.renderer.setAlias(this.settings.alias);
@@ -539,7 +552,82 @@ export default class KeyholePlugin extends Plugin {
 		const key = this.vaultKey();
 		if (!key) throw new StorageError(t("e2e.noKey"));
 		if ((await keyFingerprint(key)) !== this.settings.e2eFingerprint) throw new StorageError(t("e2e.keyMismatch"));
+		// The settings may come from a device that created a key of its own: the storage has the last word.
+		// If it cannot be asked (offline), the check above stands; the upload needs the storage anyway.
+		const verdict = await this.checkStorageKey(key).catch(() => "ok" as const);
+		if (verdict === "other") throw new StorageError(t("e2e.storageOtherKey"));
 		return key;
+	}
+
+	/** This device's key checked against the storage, once per session (forgotten when the settings change). */
+	private storageKeyCheck: Promise<"ok" | "other"> | null = null;
+
+	/**
+	 * Does the storage agree that `key` (this device's, matching the settings) is the vault's key?
+	 * Where nothing in the storage names a key yet, it is recorded there. Rejects (and is asked
+	 * again next time) if the storage cannot be asked.
+	 */
+	private checkStorageKey(key: Uint8Array<ArrayBuffer>): Promise<"ok" | "other"> {
+		if (this.storageKeyCheck) return this.storageKeyCheck;
+		const check = (async (): Promise<"ok" | "other"> => {
+			const backend = this.getBackend();
+			const prefix = normalizePrefix(this.settings.keyPrefix);
+			const judged = await judgeKey(backend, prefix, key);
+			if (judged.verdict === "unknown") throw judged.error;
+			if (judged.verdict === "other") return "other";
+			if (judged.verdict === "free" || !judged.recorded) {
+				// Best effort: the next session tries again.
+				await writeVaultFile(backend, prefix, await keyFingerprint(key)).catch(() => undefined);
+			}
+			return "ok";
+		})();
+		this.storageKeyCheck = check;
+		check.catch(() => {
+			if (this.storageKeyCheck === check) this.storageKeyCheck = null;
+		});
+		return check;
+	}
+
+	/** On start: the same check as before an upload, so a conflict shows before anything is uploaded. */
+	private async verifyStorageKey(): Promise<void> {
+		const key = this.vaultKey();
+		if (!key || !this.keyMatches || !this.secretUsable()) return;
+		const verdict = await this.checkStorageKey(key).catch(() => null);
+		if (verdict === "other") new Notice(`Keyhole: ${t("e2e.storageOtherKey")}`, 20000);
+	}
+
+	/** What the storage says about `key` for this vault; "unknown" also when the storage is not usable here. */
+	private async judgeStorageKey(key: Uint8Array<ArrayBuffer> | null): Promise<KeyJudgement> {
+		try {
+			return await judgeKey(this.getBackend(), normalizePrefix(this.settings.keyPrefix), key);
+		} catch (err) {
+			return { verdict: "unknown", error: err };
+		}
+	}
+
+	/**
+	 * Before a new key is created on this device: "free" if the storage names no key and holds no
+	 * encrypted files. "taken" if this vault already uses encryption (set up on another device whose
+	 * settings did not arrive here): then no key may be created, and a fingerprint the storage names
+	 * is taken over into the settings, so they ask for the existing key. "unchecked" if the storage
+	 * could not be asked: no key is created blindly either.
+	 */
+	async storageAllowsNewKey(): Promise<"free" | "taken" | "unchecked"> {
+		const judged = await this.judgeStorageKey(null);
+		if (judged.verdict === "free") return "free";
+		if (judged.verdict === "unknown") return "unchecked";
+		if (judged.verdict === "other" && judged.fingerprint) await this.adoptFingerprint(judged.fingerprint);
+		return "taken";
+	}
+
+	/** The storage names the vault's key and the settings here do not: take it over (encryption is on for this vault). */
+	private async adoptFingerprint(fingerprint: string): Promise<void> {
+		if (this.settings.e2eFingerprint === fingerprint) return;
+		this.settings.e2eFingerprint = fingerprint;
+		this.settings.e2eEnabled = true;
+		await this.saveData(this.settings);
+		await this.refreshKeyState();
+		this.onSettingsChanged();
 	}
 
 	/** The key as text, to show it again. Null if this device does not have it. */
@@ -549,17 +637,34 @@ export default class KeyholePlugin extends Plugin {
 	}
 
 	/**
-	 * Makes `key` the key of this vault: keeps it on this device and remembers its
-	 * fingerprint in the settings. Used for a new key and for a key brought from
-	 * another device before the settings arrived here.
+	 * Makes `key` the key of this vault: records its fingerprint in the storage, keeps it on this
+	 * device and remembers the fingerprint in the settings. Used for a new key and for a key brought
+	 * from another device before the settings arrived here. Only if the storage agrees: if it names
+	 * another key (taken over into the settings) or its encrypted files do not open with this one,
+	 * "other-key"; if it cannot be asked or the fingerprint cannot be written there, "unchecked".
+	 * Either way nothing is kept on the device.
 	 */
-	async setUpEncryption(key: Uint8Array<ArrayBuffer>): Promise<void> {
+	async setUpEncryption(key: Uint8Array<ArrayBuffer>): Promise<KeySetupResult> {
+		const judged = await this.judgeStorageKey(key);
+		if (judged.verdict === "unknown") return "unchecked";
+		if (judged.verdict === "other") {
+			if (judged.fingerprint) await this.adoptFingerprint(judged.fingerprint);
+			return "other-key";
+		}
+		if (judged.verdict === "free" || !judged.recorded) {
+			try {
+				await writeVaultFile(this.getBackend(), normalizePrefix(this.settings.keyPrefix), await keyFingerprint(key));
+			} catch {
+				return "unchecked";
+			}
+		}
 		this.storeVaultKey(key);
 		this.settings.e2eFingerprint = await keyFingerprint(key);
 		this.settings.e2eEnabled = true;
 		await this.saveData(this.settings);
 		await this.refreshKeyState();
 		this.onSettingsChanged();
+		return "ok";
 	}
 
 	/**
@@ -567,13 +672,11 @@ export default class KeyholePlugin extends Plugin {
 	 * accepted; if the vault has none yet (as far as this device knows), the pasted
 	 * key becomes the vault's key.
 	 */
-	async addVaultKey(text: string): Promise<"ok" | "invalid" | "other-key"> {
+	async addVaultKey(text: string): Promise<KeySetupResult | "invalid"> {
 		const key = importVaultKey(text);
 		if (!key) return "invalid";
-		if (!this.settings.e2eFingerprint) {
-			await this.setUpEncryption(key);
-			return "ok";
-		}
+		// The storage decides whether this key may become the vault's key (see setUpEncryption).
+		if (!this.settings.e2eFingerprint) return this.setUpEncryption(key);
 		if ((await keyFingerprint(key)) !== this.settings.e2eFingerprint) return "other-key";
 		this.storeVaultKey(key);
 		await this.refreshKeyState();
@@ -768,6 +871,17 @@ export default class KeyholePlugin extends Plugin {
 		new ToolbarPromptModal(this.app, (mode) => void this.setMobileToolbar(mode)).open();
 		this.settings.toolbarPrompted = true;
 		void this.saveData(this.settings);
+	}
+
+	/**
+	 * Once per device: a vault set up before the folder in storage was required may have none.
+	 * Nothing is changed on its own: a new folder only applies to new uploads.
+	 */
+	private warnNoPrefix(): void {
+		if (!this.storageConfigured() || !lacksPrefix(this.settings.keyPrefix)) return;
+		if (this.app.loadLocalStorage(PREFIX_WARNED_KEY) === "1") return;
+		this.app.saveLocalStorage(PREFIX_WARNED_KEY, "1");
+		new Notice(t("notice.noPrefix"), 20000);
 	}
 
 	/** Rendering errors can come in bursts (one per embed); show at most one notice every few seconds. */

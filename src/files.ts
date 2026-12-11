@@ -371,7 +371,7 @@ export class FileActions {
 				notice.setMessage(t("notice.error", { message: messageOf(err) }));
 			}
 			window.setTimeout(() => notice.hide(), 10000);
-		}, true).open();
+		}, true, prefix ? "" : t("marks.noPrefix")).open();
 	}
 
 	/** Collects the keys all notes and canvases in this vault refer to. */
@@ -600,12 +600,15 @@ export class ConfirmModal extends Modal {
 		private readonly confirmText: string,
 		private readonly onConfirm: () => void | Promise<void>,
 		private readonly danger = false,
+		/** Shown first and in the warning colour, e.g. for a vault without a folder in storage. */
+		private readonly warning = "",
 	) {
 		super(app);
 	}
 
 	onOpen(): void {
 		this.setTitle(this.heading);
+		if (this.warning) this.contentEl.createEl("p", { cls: "keyhole-warning", text: this.warning });
 		this.contentEl.createEl("p", { text: this.text });
 		new Setting(this.contentEl)
 			.addButton((b) => b.setButtonText(t("common.cancel")).onClick(() => this.close()))
@@ -682,6 +685,8 @@ class CleanupModal extends Modal {
 		const orphans = findOrphans(this.objects, this.referenced, Date.now(), this.includeRecent, prefix, this.recentlyUsed).filter((o) => !this.marked.has(o.key));
 		for (const key of [...this.selected]) if (!orphans.some((o) => o.key === key)) this.selected.delete(key);
 
+		// Another vault in the same storage without a folder: its files look unused here.
+		if (!prefix) contentEl.createEl("p", { cls: "keyhole-warning", text: t("cleanup.noPrefix") });
 		contentEl.createEl("p", {
 			text: t("cleanup.summary", {
 				total: this.objects.filter((o) => isUploadKey(o.key, prefix)).length,
@@ -689,8 +694,7 @@ class CleanupModal extends Modal {
 				orphans: findOrphans(this.objects, this.referenced, Date.now(), true, prefix).filter((o) => !this.marked.has(o.key)).length,
 			}),
 		});
-		const note = contentEl.createEl("p", { cls: "setting-item-description", text: t("cleanup.explain", { days: CLEANUP_GRACE_DAYS }) });
-		if (!prefix) note.appendText(` ${t("cleanup.noPrefix")}`);
+		contentEl.createEl("p", { cls: "setting-item-description", text: t("cleanup.explain", { days: CLEANUP_GRACE_DAYS }) });
 		this.renderMarked(contentEl);
 
 		new Setting(contentEl).setName(t("cleanup.includeRecent", { days: CLEANUP_GRACE_DAYS })).addToggle((tg) =>
@@ -806,7 +810,7 @@ class CleanupModal extends Modal {
 			this.selected.clear();
 			// List again: the counts and the line about marked files change.
 			await this.load();
-		}, true).open();
+		}, true, normalizePrefix(this.ctx.settings().keyPrefix) ? "" : t("cleanup.noPrefix")).open();
 	}
 
 	onClose(): void {

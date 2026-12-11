@@ -1,8 +1,11 @@
 import { Modal, Notice, PluginSettingTab, Setting, type App, type SettingDefinitionItem } from "obsidian";
 import { exportVaultKey, generateVaultKey, importVaultKey } from "./e2e/format";
-import { t } from "./i18n";
+import { t, type TextKey } from "./i18n";
+import { normalizePrefix } from "./link";
 import { MIN_MARK_DAYS } from "./marks";
 import type KeyholePlugin from "./main";
+import type { KeySetupResult } from "./main";
+import { lacksPrefix, prefixProblem, suggestedPrefix } from "./prefix";
 import type { ToolbarMode } from "./toolbar";
 import { fieldValue, HTTP_SECRET_ID, looksLikeVaultKey, S3_SECRET_ID, type StorageSecretId } from "./secrets";
 
@@ -194,8 +197,7 @@ export class KeyholeSettingTab extends PluginSettingTab {
 					},
 					{
 						name: t("settings.prefix"),
-						desc: t("settings.prefix.desc"),
-						control: { type: "text", key: "keyPrefix", placeholder: "my-vault/" },
+						render: (setting) => this.renderPrefix(setting),
 					},
 					{
 						name: t("settings.dedup"),
@@ -216,22 +218,7 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						name: t("settings.e2e.setup"),
 						desc: t("settings.e2e.setup.desc"),
 						visible: () => !s.e2eFingerprint,
-						action: () => {
-							// Never replace a key that is already on this device: files may depend on it.
-							const existing = this.plugin.vaultKey();
-							if (existing) {
-								void this.plugin.setUpEncryption(existing).then(() => {
-									this.refreshDomState();
-									new Notice(t("notice.e2eAdopted"), 10000);
-								});
-								return;
-							}
-							new EncryptionSetupModal(this.app, async (key) => {
-								await this.plugin.setUpEncryption(key);
-								this.refreshDomState();
-								new Notice(t("notice.e2eOn"));
-							}).open();
-						},
+						action: () => void turnOnEncryption(this.app, this.plugin, () => this.refreshDomState()),
 					},
 					{
 						// Encryption may be set up on another device whose settings have not arrived here yet.
@@ -375,6 +362,39 @@ export class KeyholeSettingTab extends PluginSettingTab {
 		);
 	}
 
+	/**
+	 * The folder in storage is required: an empty or unusable value is never saved (the previous one
+	 * stays). A vault without one (set up before it was required) is warned here, not changed.
+	 */
+	private renderPrefix(setting: Setting): void {
+		const settings = this.plugin.settings;
+		const describe = () =>
+			setting.setDesc(
+				createFragment((f) => {
+					f.appendText(t("settings.prefix.desc"));
+					if (!lacksPrefix(settings.keyPrefix)) return;
+					f.createEl("br");
+					f.createSpan({ cls: "keyhole-warning", text: t("settings.prefix.missing") });
+				}),
+			);
+		describe();
+		setting.addText((text) => {
+			text.setPlaceholder(suggestedPrefix(this.app.vault.getName())).setValue(settings.keyPrefix);
+			text.onChange((value) => {
+				// Saved as typed once usable; an empty or unusable value is refused when leaving the field.
+				if (prefixProblem(value) || normalizePrefix(value) === settings.keyPrefix) return;
+				void this.setControlValue("keyPrefix", normalizePrefix(value)).then(describe);
+			});
+			text.inputEl.addEventListener("blur", () => {
+				const value = text.getValue();
+				const problem = prefixProblem(value);
+				if (!problem || value.trim() === settings.keyPrefix.trim()) return;
+				new Notice(t("notice.prefixRejected", { reason: t(problem === "empty" ? "prefix.empty" : "prefix.invalid") }), 10000);
+				text.setValue(settings.keyPrefix);
+			});
+		});
+	}
+
 	/** The storage name is part of every link: show it, and change it only through a warning. */
 	private renderAlias(setting: Setting): void {
 		const describe = () => setting.setDesc(t("settings.alias.desc", { alias: this.plugin.settings.alias }));
@@ -452,12 +472,9 @@ export class KeyholeSettingTab extends PluginSettingTab {
 				.setCta()
 				.onClick(async () => {
 					const result = await this.plugin.addVaultKey(fieldValue(field));
-					if (result === "ok") {
-						new Notice(t("notice.e2eKeyAdded"));
-						this.refreshDomState();
-					} else {
-						new Notice(t(result === "invalid" ? "notice.e2eKeyInvalid" : "notice.e2eKeyOther"), 8000);
-					}
+					new Notice(t(keyEntryMessage(result)), result === "ok" ? 4000 : 10000);
+					// Also after "other-key": the settings may have taken over the fingerprint the storage names.
+					this.refreshDomState();
 				}),
 		);
 	}
@@ -475,6 +492,48 @@ export class KeyholeSettingTab extends PluginSettingTab {
 			window.setTimeout(() => notice.hide(), 6000);
 		}
 	}
+}
+
+/** What to tell after a key was pasted (settings and set-up guide). */
+export function keyEntryMessage(result: KeySetupResult | "invalid"): TextKey {
+	switch (result) {
+		case "ok":
+			return "notice.e2eKeyAdded";
+		case "invalid":
+			return "notice.e2eKeyInvalid";
+		case "other-key":
+			return "notice.e2eKeyOther";
+		case "unchecked":
+			return "notice.e2eUnchecked";
+	}
+}
+
+/**
+ * "End-to-end encryption" in the settings and the set-up guide. A key this device has already is
+ * used (never replaced: files may depend on it). A new key is only created if the storage says
+ * this vault has none yet; if it already uses encryption (set up on a device whose settings did
+ * not arrive here), the existing key has to be entered instead. `done` runs when something may
+ * have changed.
+ */
+export async function turnOnEncryption(app: App, plugin: KeyholePlugin, done: () => void): Promise<void> {
+	const existing = plugin.vaultKey();
+	if (existing) {
+		const result = await plugin.setUpEncryption(existing);
+		new Notice(t(result === "ok" ? "notice.e2eAdopted" : result === "other-key" ? "notice.e2eTaken" : "notice.e2eUnchecked"), 15000);
+		done();
+		return;
+	}
+	const state = await plugin.storageAllowsNewKey();
+	if (state !== "free") {
+		new Notice(t(state === "taken" ? "notice.e2eTaken" : "notice.e2eUnchecked"), 15000);
+		done();
+		return;
+	}
+	new EncryptionSetupModal(app, async (key) => {
+		const result = await plugin.setUpEncryption(key);
+		new Notice(t(result === "ok" ? "notice.e2eOn" : result === "other-key" ? "notice.e2eTaken" : "notice.e2eUnchecked"), result === "ok" ? 4000 : 15000);
+		done();
+	}).open();
 }
 
 /**
