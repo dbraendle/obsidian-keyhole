@@ -67,11 +67,11 @@ Keyhole's niche: standards-based storage (S3-compatible *and* a token-protected 
 ### 5. Uploads
 
 - Workspace events `editor-paste` and `editor-drop`. Keyhole respects `defaultPrevented`, leaves mixed drops and rich-text pastes (Office, mail) to Obsidian, and only takes files that match the configured scope and size.
-- **Placeholder** `![name](keyhole://uploading/<id>)` is rendered as an "Uploading…" pill and then replaced:
-  - in any open editor, with `replaceRange`, so cursor and undo history survive;
-  - otherwise in the file with `vault.process`;
-  - if the user deleted it meanwhile, the link goes to the clipboard.
-- **Failure** (offline, storage down): the file is saved as a normal local attachment instead of being lost. This is a setting, on by default.
+- **Local first** (since 0.12): each file is saved as a normal attachment (`getAvailablePathForAttachment`, large files written in 16 MB pieces) and linked in the note before anything goes up. Then it takes the same way as moving an existing local attachment (`Migrator.moveAdded`): upload, **confirm** (the storage lists the key, with the size that went up where it reports one; a linked existing file counts only if it still exists), rewrite that one link, save the note, and only then move the local file to the trash, unless another note, a canvas or a second link in the same note still uses it.
+  - The link is rewritten in an open editor if there is one (only the changed part, so cursor and undo history survive), otherwise in the file with `vault.process`.
+  - Failure (offline, storage down) or the app being killed (iOS ends Obsidian in the background during a large upload): the note keeps the local attachment, nothing is lost, and the hint bar offers to move it later. Files being uploaded are left out of the hint and "move", so nothing goes up twice.
+  - The local copy is the file as added (original), not the shrunk picture: it is saved without waiting for image processing, opens in Obsidian like any attachment, and moving it later gives the same content id (and so the same storage file with "store each file only once").
+  - Notes from earlier versions may still hold a placeholder `![name](keyhole://uploading/<id>)` whose upload never finished. It renders as "upload did not finish".
 - **Multi-select picker**: the "Upload files" command, ribbon button and editor menu open the system picker with `multiple`. On phones this is the native picker (photo library, camera, files), where many files can be picked at once. Obsidian's own attachment button takes one file at a time and cannot be intercepted (no API).
 - At most 3 uploads run at once, because `requestUrl` holds the whole body in memory.
 

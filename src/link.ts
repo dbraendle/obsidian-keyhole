@@ -11,6 +11,11 @@
  */
 
 export const SCHEME = "keyhole:";
+/**
+ * Alias of the placeholder (`keyhole://uploading/<id>`) that Keyhole wrote while uploading
+ * before 0.12. Keyhole no longer writes it (files go into the vault first, see attach.ts), but
+ * notes may still hold one whose upload never finished; it renders as such.
+ */
 export const UPLOADING_ALIAS = "uploading";
 
 export interface KeyholeRef {

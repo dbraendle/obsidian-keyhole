@@ -65,7 +65,7 @@ img.keyhole-loading {
 	color: var(--text-error);
 }
 
-.keyhole-status-uploading {
+.keyhole-status-unfinished {
 	color: var(--text-muted);
 }
 

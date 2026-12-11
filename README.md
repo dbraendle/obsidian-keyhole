@@ -16,7 +16,7 @@ Keep your Obsidian attachments on storage that belongs to you. Drop or paste a f
 - **Smaller pictures, no location data:** photos are shrunk on the device, and you choose what happens to their metadata.
 - **Offline:** files you have viewed are kept on the device, up to a size limit you choose.
 - **No lock-in:** every file can come back into the vault as a normal attachment, one by one or all at once.
-- **Never lose a file:** if an upload fails (you are offline, say), the file is saved as a normal local attachment instead.
+- **Never lose a file:** a file you add is saved in the vault as a normal attachment first and replaced by its Keyhole link only once the storage confirms the upload. If the upload fails or the app is closed meanwhile, the local attachment stays, and you can move it later.
 
 | | |
 |---|---|
@@ -80,6 +80,7 @@ Put it behind HTTPS with a publicly trusted certificate (iOS ignores self-instal
 ## Using it
 
 - **Drop or paste** files into a note. Keyhole takes the kinds of files you switched on (pictures, audio, video, PDFs, other files, each with its own switch) that are under the size limit; everything else is left to Obsidian. Images are shrunk on the device first (configurable).
+- Each file is first saved in the vault as a normal attachment (where Obsidian's *Files & links* settings put attachments) and linked in the note, so it shows right away. Then it is uploaded. Only once the storage lists the uploaded file (with its size) does the link switch to `keyhole://` and the local copy go to the trash (setting *Remove local copies after moving*). If the upload fails, or the app is closed meanwhile (iOS ends Obsidian in the background during a long upload), the note keeps the local attachment, and the hint bar below offers to move it. A large video is briefly on the device twice (the picked file and the vault copy), and a sync service may pick up the local copy before it goes to the trash.
 - **Upload files** (ribbon icon, command palette or the editor's context menu) picks several files at once. On phones Keyhole asks once where this button should go in the toolbar above the keyboard: next to the paper clip, or instead of it, so that the one button left uploads. The setting can be changed later, and Keyhole puts the paper clip back when it is switched off or uninstalled.
 - **Right-click a Keyhole file** (long-press on mobile) to open it, copy its link, download or share it, bring it back into the vault, or delete it from your storage.
 - **Links work too:** `[Booking](keyhole://…)` without the `!` is a plain link; tapping it opens the file.
@@ -170,7 +171,7 @@ Keyhole connects **only** to the storage you configure, to upload and download y
 - To stream audio and video, Keyhole gives the media player a signed link that expires after a few hours. This is a presigned URL for S3, or an HMAC-signed URL for the Keyhole server. These links exist only while the note is open and are never written to your notes.
 - **Reading your notes:** "Clean up storage", "Restore all notes" and the file overview go through every note in the vault, to find which stored files are still linked and which notes contain Keyhole links. Keyhole only looks for `keyhole://` links and never sends note contents anywhere.
 - **Encryption key:** when you press *Copy* in the encryption dialogs, the key is put on the clipboard so you can save it in your password manager.
-- **Clipboard:** when you paste, Keyhole checks whether the clipboard holds files (which it uploads) or text (which it leaves to Obsidian). It writes to the clipboard in two cases: when you choose "Copy link" on a file, and when an upload finishes after you deleted its placeholder from the note (the finished link is put on the clipboard so it is not lost).
+- **Clipboard:** when you paste, Keyhole checks whether the clipboard holds files (which it uploads) or text (which it leaves to Obsidian). It writes to the clipboard only when you choose "Copy link" on a file.
 - **Release files** carry GitHub artifact attestations, so you can check that `main.js` and `styles.css` were built from this repository: `gh attestation verify main.js -R dbraendle/obsidian-keyhole`.
 
 ## Limitations

@@ -178,11 +178,6 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						control: { type: "number", key: "maxUploadMB", min: 1, max: 2048 },
 					},
 					{
-						name: t("settings.fallback"),
-						desc: t("settings.fallback.desc"),
-						control: { type: "toggle", key: "fallbackToLocal" },
-					},
-					{
 						name: t("settings.trashMoved"),
 						desc: t("settings.trashMoved.desc"),
 						control: { type: "toggle", key: "trashMovedAttachments" },

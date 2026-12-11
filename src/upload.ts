@@ -1,23 +1,19 @@
-import { MarkdownView, Notice, TFile, type App, type Editor, type MarkdownFileInfo } from "obsidian";
 import { sha256Hex } from "./crypto";
 import { sha256HexOfBlob } from "./sha256";
 import { MULTIPART_THRESHOLD_BYTES } from "./storage/multipart";
 import { createEncryptor, encryptedSource, objectId } from "./e2e/format";
-import { buildEncryptedKey, buildKey, markdownEmbed, safeFileName, UPLOADING_ALIAS, type KeyholeRef } from "./link";
+import { buildEncryptedKey, buildKey, safeFileName, type KeyholeRef } from "./link";
 import { blobSource } from "./storage/source";
 import { extensionForMime, mimeOf } from "./mime";
-import { clipboardIsRichText, nameFor, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import type { StorageBackend } from "./storage/backend";
-import { messageOf } from "./render";
 import { prepareImage } from "./image";
-import { contentId, ContentIndex, exists, pointerId, renditionOf, type Preparation } from "./dedup";
+import { contentId, ContentIndex, exists, pointerId, renditionOf, statOf, type Preparation } from "./dedup";
 import { unmarkIfMarked } from "./marks";
 import { t } from "./i18n";
 
 export interface UploadContext {
-	app: App;
 	settings: () => KeyholeSettings;
 	backend: () => StorageBackend;
 	resolver: Resolver;
@@ -33,6 +29,13 @@ export interface StoredFile {
 	originalBytes: number;
 }
 
+/** How long to wait between checks that a finished upload is listed (storages that list a moment late). */
+const CONFIRM_DELAYS_MS = [0, 500, 1500];
+
+/**
+ * Uploads files to the storage. Paste, drop and the picker do not call this directly: they save
+ * the file in the vault first and move it from there (see attach.ts and migrate.ts).
+ */
 export class Uploader {
 	private readonly index: ContentIndex;
 
@@ -40,96 +43,12 @@ export class Uploader {
 		this.index = new ContentIndex(ctx.backend, () => ctx.settings().keyPrefix);
 	}
 
-	handlePaste(evt: ClipboardEvent, editor: Editor, info: MarkdownView | MarkdownFileInfo): void {
-		if (evt.defaultPrevented || !evt.clipboardData) return;
-		if (clipboardIsRichText(evt.clipboardData)) return;
-		const files = this.pick(evt.clipboardData.files);
-		if (!files.length || !info.file) return;
-		evt.preventDefault();
-		void this.upload(files, editor, info.file);
-	}
-
-	handleDrop(evt: DragEvent, editor: Editor, info: MarkdownView | MarkdownFileInfo): void {
-		if (evt.defaultPrevented || !evt.dataTransfer) return;
-		const files = this.pick(evt.dataTransfer.files);
-		if (!files.length || !info.file) return;
-		evt.preventDefault();
-		void this.upload(files, editor, info.file);
-	}
-
-	/** Only take over if every file qualifies; mixed drops stay with Obsidian. */
-	private pick(list: FileList): File[] {
-		const files = Array.from(list);
-		const settings = this.ctx.settings();
-		if (!files.length || !files.every((f) => shouldUpload(f, settings))) return [];
-		return files;
-	}
-
-	/**
-	 * Opens the system file picker with multi-select. On iOS and Android this is
-	 * the native picker (photo library, camera, files), where you can pick many
-	 * files at once – unlike Obsidian's own attachment button, which takes one.
-	 */
-	pickAndUpload(editor: Editor, note: TFile): void {
-		const input = activeDocument.body.createEl("input", {
-			cls: "keyhole-file-input",
-			attr: { type: "file", multiple: "" },
-		});
-		const cleanup = () => input.remove();
-		input.addEventListener("cancel", cleanup);
-		input.addEventListener("change", () => {
-			const files = Array.from(input.files ?? []);
-			cleanup();
-			const settings = this.ctx.settings();
-			const tooLarge = files.filter((f) => f.size > settings.maxUploadMB * 1024 * 1024);
-			if (tooLarge.length) new Notice(t("notice.skippedTooLarge", { count: tooLarge.length, max: settings.maxUploadMB }));
-			const ok = files.filter((f) => !tooLarge.includes(f) && f.size > 0);
-			if (ok.length) void this.upload(ok, editor, note);
-		});
-		input.click();
-	}
-
-	async upload(files: File[], editor: Editor, note: TFile): Promise<void> {
-		const jobs = files.map((file) => {
-			const name = nameFor(file);
-			const id = Math.random().toString(36).slice(2, 10);
-			const placeholder = markdownEmbed(name, { alias: UPLOADING_ALIAS, key: id });
-			return { file, name, placeholder };
-		});
-		// Each embed on its own line, and the cursor below the last one – never next to an image.
-		const cursor = editor.getCursor("from");
-		const before = editor.getLine(cursor.line).slice(0, cursor.ch);
-		const lead = before.trim().length > 0 ? "\n" : "";
-		editor.replaceSelection(`${lead}${jobs.map((j) => j.placeholder).join("\n")}\n`);
-
-		// A few at a time: on phones every upload holds the whole file in memory.
-		const progress = jobs.length > 1 ? new Notice(t("notice.uploadingMany", { count: jobs.length }), 0) : null;
-		let finished = 0;
-		await runLimited(jobs, UPLOAD_CONCURRENCY, async (job) => {
-			await this.uploadOne(job.file, job.name, job.placeholder, note);
-			finished++;
-			progress?.setMessage(t("notice.uploadedProgress", { done: finished, count: jobs.length }));
-		});
-		if (progress) {
-			progress.setMessage(t("notice.uploadedDone", { count: jobs.length }));
-			window.setTimeout(() => progress.hide(), 3000);
-		}
-	}
-
-	private async uploadOne(original: File, originalName: string, placeholder: string, note: TFile): Promise<void> {
-		try {
-			const stored = await this.store(original, originalName);
-			await this.replacePlaceholder(note, placeholder, markdownEmbed(stored.name, stored.ref));
-		} catch (err) {
-			const data = await original.arrayBuffer().catch(() => null);
-			await this.handleFailure(err, originalName, data, placeholder, note);
-		}
-	}
-
 	/**
 	 * Prepares the file if it is an image (size and metadata, as set), uploads it under its
-	 * content-addressed key and keeps a copy in the cache. Used by paste/drop/picker
-	 * and by the migration of local attachments.
+	 * content-addressed key and keeps a copy in the cache. Resolves only once the storage
+	 * lists the file (or, when an existing file is linked instead, once it is known to exist).
+	 * Used by the migration of local attachments (which paste, drop and the picker go
+	 * through too) and by re-uploads.
 	 */
 	async store(original: File, originalName: string, optimize = true): Promise<StoredFile> {
 		const settings = this.ctx.settings();
@@ -218,6 +137,8 @@ export class Uploader {
 			await backend.put(ref.key, stored, contentType);
 			await this.ctx.resolver.prime(ref, file, stored);
 		}
+		// Nothing counts as stored (no link is rewritten, no local copy removed) until the storage shows it.
+		await confirmStored(backend, ref.key, source.size);
 		// The same bytes may have been stored (and marked for deletion) under this key before.
 		// Only an existing mark is deleted, and the upload never fails over it: it is stored and
 		// linked, and showing it later takes the mark back.
@@ -241,63 +162,22 @@ export class Uploader {
 		this.optimizing = run;
 		return run;
 	}
+}
 
-	private async handleFailure(
-		err: unknown,
-		name: string,
-		data: ArrayBuffer | null,
-		placeholder: string,
-		note: TFile,
-	): Promise<void> {
-		const reason = messageOf(err);
-		if (data && this.ctx.settings().fallbackToLocal) {
-			try {
-				const { app } = this.ctx;
-				const path = await app.fileManager.getAvailablePathForAttachment(name, note.path);
-				const local = await app.vault.createBinary(path, data);
-				const link = app.fileManager.generateMarkdownLink(local, note.path);
-				await this.replacePlaceholder(note, placeholder, link.startsWith("!") ? link : `!${link}`);
-				new Notice(t("notice.uploadFailedLocal", { reason, name }), 8000);
-				return;
-			} catch (localErr) {
-				new Notice(t("notice.uploadFailedLocalFailed", { reason, error: messageOf(localErr) }), 0);
-			}
-		} else {
-			new Notice(t("notice.uploadFailed", { name, reason }), 8000);
-		}
-		await this.replacePlaceholder(note, placeholder, "");
+/**
+ * Confirms that an upload arrived: the storage lists the object, with the size that went up
+ * where it reports one (0 means it does not). Some storages list a new object a moment late,
+ * so it asks a few times before it gives up. Throws if the object is not there.
+ */
+export async function confirmStored(backend: StorageBackend, key: string, size: number, delays: number[] = CONFIRM_DELAYS_MS): Promise<void> {
+	for (const delay of delays) {
+		if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
+		const found = await statOf(backend, key);
+		if (!found) continue;
+		if (found.size > 0 && found.size !== size) throw new Error(t("upload.sizeMismatch", { expected: size, actual: found.size }));
+		return;
 	}
-
-	/**
-	 * Replaces the placeholder wherever the note currently is: in any open editor
-	 * (keeps cursor and undo history intact), otherwise in the file on disk.
-	 * If the user deleted the placeholder in the meantime, the link goes to the clipboard.
-	 */
-	private async replacePlaceholder(note: TFile, placeholder: string, replacement: string): Promise<void> {
-		const { app } = this.ctx;
-		let replaced = false;
-		app.workspace.iterateAllLeaves((leaf) => {
-			if (replaced || !(leaf.view instanceof MarkdownView) || leaf.view.file !== note) return;
-			const editor = leaf.view.editor;
-			const offset = editor.getValue().indexOf(placeholder);
-			if (offset < 0) return;
-			editor.replaceRange(replacement, editor.offsetToPos(offset), editor.offsetToPos(offset + placeholder.length));
-			replaced = true;
-		});
-		if (replaced) return;
-		const file = app.vault.getAbstractFileByPath(note.path);
-		if (file instanceof TFile) {
-			await app.vault.process(file, (text) => {
-				if (!text.includes(placeholder)) return text;
-				replaced = true;
-				return text.replace(placeholder, () => replacement);
-			});
-		}
-		if (!replaced && replacement) {
-			await navigator.clipboard.writeText(replacement).catch(() => undefined);
-			new Notice(t("notice.placeholderGone"), 8000);
-		}
-	}
+	throw new Error(t("upload.notConfirmed"));
 }
 
 /** SHA-256 of a file; large files are hashed in pieces so they never have to fit into memory. */

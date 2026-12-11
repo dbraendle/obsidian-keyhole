@@ -12,6 +12,7 @@ import { StorageError, type StorageBackend } from "./storage/backend";
 import { S3Backend } from "./storage/s3";
 import { HttpBackend } from "./storage/webdav";
 import { Uploader } from "./upload";
+import { Attacher } from "./attach";
 import { Migrator } from "./migrate";
 import { FileActions } from "./files";
 import { LocalAttachmentHint } from "./hint";
@@ -102,7 +103,6 @@ export default class KeyholePlugin extends Plugin {
 		this.renderer.setAlias(this.settings.alias);
 
 		const uploader = new Uploader({
-			app: this.app,
 			settings: () => this.settings,
 			backend: () => this.getBackend(),
 			resolver: this.resolver,
@@ -143,6 +143,7 @@ export default class KeyholePlugin extends Plugin {
 				if (file === this.app.workspace.getActiveFile()) hint.update();
 			}),
 		);
+		const attacher = new Attacher({ app: this.app, settings: () => this.settings, migrator, onSettled: () => hint.update() });
 
 		this.addCommand({
 			id: "restore-note",
@@ -202,8 +203,8 @@ export default class KeyholePlugin extends Plugin {
 			}),
 		);
 
-		this.registerEvent(this.app.workspace.on("editor-paste", (evt, editor, info) => uploader.handlePaste(evt, editor, info)));
-		this.registerEvent(this.app.workspace.on("editor-drop", (evt, editor, info) => uploader.handleDrop(evt, editor, info)));
+		this.registerEvent(this.app.workspace.on("editor-paste", (evt, editor, info) => attacher.handlePaste(evt, editor, info)));
+		this.registerEvent(this.app.workspace.on("editor-drop", (evt, editor, info) => attacher.handleDrop(evt, editor, info)));
 
 		// Reading view renders sections before they are attached; resolve them early.
 		this.registerMarkdownPostProcessor((el) => {
@@ -239,7 +240,7 @@ export default class KeyholePlugin extends Plugin {
 			icon: "upload-cloud",
 			editorCheckCallback: (checking, editor, ctx) => {
 				if (!ctx.file) return false;
-				if (!checking) uploader.pickAndUpload(editor, ctx.file);
+				if (!checking) attacher.pickAndUpload(editor, ctx.file);
 				return true;
 			},
 		});
@@ -251,7 +252,7 @@ export default class KeyholePlugin extends Plugin {
 				new Notice(t("notice.openNoteFirst"));
 				return;
 			}
-			uploader.pickAndUpload(view.editor, view.file);
+			attacher.pickAndUpload(view.editor, view.file);
 		});
 
 		this.registerEvent(
@@ -262,7 +263,7 @@ export default class KeyholePlugin extends Plugin {
 					item
 						.setTitle(t("menu.upload"))
 						.setIcon("upload-cloud")
-						.onClick(() => uploader.pickAndUpload(editor, note)),
+						.onClick(() => attacher.pickAndUpload(editor, note)),
 				);
 			}),
 		);

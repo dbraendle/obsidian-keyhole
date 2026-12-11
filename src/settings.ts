@@ -58,7 +58,6 @@ export interface KeyholeSettings {
 	suggestMove: boolean;
 	limitEditHeight: boolean;
 	editMaxHeightPercent: number;
-	fallbackToLocal: boolean;
 
 	/** "Delete marked files" deletes files marked at least this many days ago; never fewer than MIN_MARK_DAYS. */
 	deleteMarkedDays: number;
@@ -119,7 +118,6 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	suggestMove: true,
 	limitEditHeight: true,
 	editMaxHeightPercent: 50,
-	fallbackToLocal: true,
 
 	deleteMarkedDays: 30,
 
