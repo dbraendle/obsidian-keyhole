@@ -264,38 +264,34 @@ export class Migrator {
 
 	/**
 	 * Applies replacements to a note: in an open editor if there is one (cursor and undo history
-	 * stay), otherwise in the file. Resolves with how many applied once the note is saved, so a
-	 * local file is never trashed while the note on disk still links it.
+	 * stay), otherwise in the file. Counts only what reached the disk: a replacement whose text
+	 * the saved note does not contain does not count, so a local file is never trashed while
+	 * the note on disk still links it.
 	 */
 	private async rewrite(note: TFile, replacements: Replacement[]): Promise<number> {
-		const view = this.openView(note);
+		const { vault } = this.ctx.app;
+		let applied = 0;
+		const view = editingView(this.ctx.app, note);
 		if (view) {
 			const editor = view.editor;
 			const before = editor.getValue();
 			const result = applyReplacements(before, replacements);
+			applied = result.applied;
 			const change = changedRange(before, result.text);
 			if (change) {
 				editor.replaceRange(change.text, editor.offsetToPos(change.from), editor.offsetToPos(change.to));
 				await view.save();
 			}
-			return result.applied;
+		} else {
+			await vault.process(note, (text) => {
+				const result = applyReplacements(text, replacements);
+				applied = result.applied;
+				return result.text;
+			});
 		}
-		let applied = 0;
-		await this.ctx.app.vault.process(note, (text) => {
-			const result = applyReplacements(text, replacements);
-			applied = result.applied;
-			return result.text;
-		});
-		return applied;
-	}
-
-	/** An editor that shows the note right now, or null. */
-	private openView(note: TFile): MarkdownView | null {
-		const views: MarkdownView[] = [];
-		this.ctx.app.workspace.iterateAllLeaves((leaf) => {
-			if (leaf.view instanceof MarkdownView && leaf.view.file === note) views.push(leaf.view);
-		});
-		return views[0] ?? null;
+		if (!applied) return 0;
+		const saved = await vault.read(note);
+		return Math.min(applied, replacements.filter((r) => saved.includes(r.replacement)).length);
 	}
 
 	/** Local attachments that Keyhole takes (type and size) and that at least one note links to. */
@@ -355,4 +351,17 @@ export class Migrator {
 		}
 		return false;
 	}
+}
+
+/**
+ * A view in which the note is being edited right now (Live Preview or source mode), preferring
+ * the one with `editor`, or null. Reading view does not count: there the view saves its own
+ * copy of the text, not the editor's, so a change made through the editor would never reach the file.
+ */
+export function editingView(app: App, note: TFile, editor?: unknown): MarkdownView | null {
+	const views: MarkdownView[] = [];
+	app.workspace.iterateAllLeaves((leaf) => {
+		if (leaf.view instanceof MarkdownView && leaf.view.file === note && leaf.view.getMode() === "source") views.push(leaf.view);
+	});
+	return views.find((v) => v.editor === editor) ?? views[0] ?? null;
 }

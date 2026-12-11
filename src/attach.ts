@@ -1,6 +1,6 @@
-import { MarkdownView, Notice, type App, type Editor, type MarkdownFileInfo, type TFile } from "obsidian";
+import { Notice, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type TFile } from "obsidian";
 import { t } from "./i18n";
-import type { Migrator } from "./migrate";
+import { editingView, type Migrator } from "./migrate";
 import { messageOf } from "./render";
 import type { KeyholeSettings } from "./settings";
 import { clipboardIsRichText, nameFor, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
@@ -148,21 +148,21 @@ export class Attacher {
 
 	/**
 	 * Puts the embeds into the note, each on its own line and the cursor below the last one,
-	 * never next to an image. Into the editor the files came from if it still shows the note,
-	 * else into another editor showing it, else at the end of the file.
+	 * never next to an image. Into the editor the files came from if it still edits the note,
+	 * else into another editor of it, else (closed, or in Reading view) at the end of the file.
+	 * The note is saved right away, so the link is on disk before the upload starts, even if
+	 * the app is closed then.
 	 */
 	private async insert(editor: Editor, note: TFile, links: string[]): Promise<void> {
-		const editors: Editor[] = [];
-		this.ctx.app.workspace.iterateAllLeaves((leaf) => {
-			if (leaf.view instanceof MarkdownView && leaf.view.file === note) editors.push(leaf.view.editor);
-		});
-		const target = editors.find((e) => e === editor) ?? editors[0];
+		const view = editingView(this.ctx.app, note, editor);
 		const block = links.join("\n");
-		if (target) {
+		if (view) {
+			const target = view.editor;
 			const cursor = target.getCursor("from");
 			const before = target.getLine(cursor.line).slice(0, cursor.ch);
 			const lead = before.trim().length > 0 ? "\n" : "";
 			target.replaceSelection(`${lead}${block}\n`);
+			await view.save();
 			return;
 		}
 		await this.ctx.app.vault.process(note, (text) => `${text}${text && !text.endsWith("\n") ? "\n" : ""}${block}\n`);

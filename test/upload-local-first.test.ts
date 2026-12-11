@@ -146,14 +146,20 @@ function fakeApp(notes: Record<string, string>) {
 		},
 	};
 
-	/** Opens the note in an editor; saving writes the editor's text to the note. */
-	const open = (path: string) => {
+	/**
+	 * Opens the note in an editor; saving writes the editor's text to the note. In Reading view
+	 * ("preview") the view saves its own copy of the text, as Obsidian does: edits made through
+	 * its editor never reach the file. `saves: false` is a view whose save does not arrive.
+	 */
+	const open = (path: string, { mode = "source", saves = true }: { mode?: "source" | "preview"; saves?: boolean } = {}) => {
 		const editor = fakeEditor(notes[path] ?? "");
+		const data = notes[path] ?? "";
 		const view = Object.assign(Object.create(MarkdownView.prototype) as MarkdownView, {
 			file: fileOf(path),
 			editor: editor as unknown as Editor,
+			getMode: () => mode,
 			save: async () => {
-				notes[path] = editor.getValue();
+				if (saves) notes[path] = mode === "source" ? editor.getValue() : data;
 			},
 		});
 		leaves.push({ view });
@@ -213,10 +219,11 @@ describe("pasting, dropping or picking a file: into the vault first", () => {
 		while (!putCalled) await settle();
 
 		expect(editor.getValue()).toBe("![[clip.mp4]]\n");
+		// Saved before the upload started: on disk even if the app is killed now.
+		expect(env.notes["Note.md"]).toBe("![[clip.mp4]]\n");
 		expect(new TextDecoder().decode(env.binaries.get("attachments/clip.mp4"))).toBe("a large video");
 		expect(env.trashed).toEqual([]);
 		// The hint bar does not offer to move a file that is being uploaded.
-		env.notes["Note.md"] = editor.getValue(); // the editor saved meanwhile
 		expect(env.migrator.countLocalAttachments(env.fileOf("Note.md"))).toBe(0);
 		expect(env.migrator.movable()).toEqual([]);
 	});
@@ -233,7 +240,7 @@ describe("pasting, dropping or picking a file: into the vault first", () => {
 		expect(env.migrator.busy.size).toBe(0);
 
 		// Back online: the hint bar offers it, and "move" uploads it like any local attachment.
-		env.notes["Note.md"] = editor.getValue(); // the editor saved meanwhile
+		expect(env.notes["Note.md"]).toBe("Text\n![[doc.pdf]]\n");
 		expect(env.migrator.countLocalAttachments(env.fileOf("Note.md"))).toBe(1);
 		env.backend.fail = false;
 		await env.migrator.moveNote(env.fileOf("Note.md"));
@@ -313,6 +320,35 @@ describe("moving a just-added attachment (Migrator.moveAdded)", () => {
 		expect(result).toMatchObject({ rewritten: false, trashed: false });
 		expect(env.notes["Note.md"]).toBe("![[doc.pdf|300]]");
 		expect(env.binaries.has("attachments/doc.pdf")).toBe(true);
+	});
+
+	it("rewrites the file, not the hidden editor, when the note is open in Reading view", async () => {
+		const env = setup({ "Note.md": "![[doc.pdf]]" });
+		const editor = env.open("Note.md", { mode: "preview" });
+		const { file, data, note } = await added(env, "Note.md");
+		expect(await env.migrator.moveAdded(file, note, "![[doc.pdf]]", data)).toMatchObject({ rewritten: true, trashed: true });
+		expect(env.notes["Note.md"]).toMatch(KEYHOLE_EMBED);
+		expect(editor.getValue()).toBe("![[doc.pdf]]"); // untouched: Obsidian reloads the view from the file
+	});
+
+	it("trashes nothing when the rewritten note did not reach the disk (moving a note's attachments too)", async () => {
+		const env = setup({ "Note.md": "![[doc.pdf]]" });
+		env.open("Note.md", { saves: false });
+		const { file, data, note } = await added(env, "Note.md");
+		expect(await env.migrator.moveAdded(file, note, "![[doc.pdf]]", data)).toMatchObject({ rewritten: false, trashed: false });
+		await env.migrator.moveNote(note);
+		expect(env.notes["Note.md"]).toBe("![[doc.pdf]]");
+		expect(env.trashed).toEqual([]);
+		expect(env.binaries.has("attachments/doc.pdf")).toBe(true);
+	});
+
+	it("moving a note's attachments in Reading view rewrites the file and only then trashes", async () => {
+		const env = setup({ "Note.md": "a ![[doc.pdf|300]] b" });
+		env.open("Note.md", { mode: "preview" });
+		await env.app.vault.createBinary("attachments/doc.pdf", bytes("%PDF-1.7 a document"));
+		await env.migrator.moveNote(env.fileOf("Note.md"));
+		expect(env.notes["Note.md"]).toMatch(/^a !\[doc\.pdf\|300\]\(keyhole:\/\/main\/[^)]+\) b$/);
+		expect(env.trashed[0]?.noteOnDisk["Note.md"]).toMatch(/keyhole:\/\//);
 	});
 
 	it("keeps the local file when local copies should stay (setting off)", async () => {
