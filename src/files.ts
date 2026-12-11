@@ -1,9 +1,10 @@
-import { Menu, Modal, Notice, Setting, TFile, type App } from "obsidian";
+import { Menu, Modal, Notice, Setting, TFile, type App, type TAbstractFile } from "obsidian";
 import { t } from "./i18n";
 import { displayName, keysLinkedIn, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
 import { findUrls, formatBytes, rewriteUrls } from "./migrate-rules";
 import { mimeOf } from "./mime";
 import type { Uploader } from "./upload";
+import { runLimited } from "./upload-rules";
 import { kindOf } from "./mime";
 import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
@@ -55,6 +56,8 @@ function mayLink(file: { extension: string }): boolean {
 }
 
 const DAY_MS = 24 * 3600 * 1000;
+/** How many marked files "Delete marked files" handles at a time. */
+const DELETE_CONCURRENCY = 4;
 
 /** Everything you can do with a single Keyhole file: open, copy, download, bring back, delete – plus note- and vault-wide actions. */
 export class FileActions {
@@ -229,6 +232,8 @@ export class FileActions {
 	async markForDeletion(key: string, backend: StorageBackend = this.ctx.backend()): Promise<void> {
 		try {
 			await mark(backend, key);
+			// Shown here before: that no longer speaks against the mark (see MarkKeeper).
+			this.ctx.keeper.markedHere(key);
 		} catch (err) {
 			if (err instanceof NotAnUploadError) throw new Error(t("marks.notUpload"), { cause: err });
 			throw err;
@@ -243,14 +248,17 @@ export class FileActions {
 	 * confirmed; `backend` and `prefix` are the ones they were listed from (a settings change
 	 * meanwhile must not point the deletion at another storage). A file a note in this vault
 	 * links is not deleted: its mark is taken back. Each mark is read once more right before its
-	 * file is deleted, so one taken back meanwhile by another device spares the file. Failures
-	 * are collected, not thrown.
+	 * file is deleted, so one taken back meanwhile by another device spares the file. Notes that
+	 * sync in or change while this runs are read too, and protect their files from then on.
+	 * A few files are handled at a time; `progress` hears of each one done. Failures are
+	 * collected, not thrown.
 	 */
 	async deleteMarked(
 		days: number,
 		only?: Set<string>,
 		backend: StorageBackend = this.ctx.backend(),
 		prefix: string = normalizePrefix(this.ctx.settings().keyPrefix),
+		progress?: (done: number, count: number) => void,
 	): Promise<{ deleted: number; kept: number; failed: string[] }> {
 		const failed: string[] = [];
 		let deleted = 0;
@@ -258,21 +266,48 @@ export class FileActions {
 		const now = await storageNow(backend);
 		const due = oldMarks(await listMarks(backend, prefix), now, days).filter((m) => !only || only.has(m.markKey));
 		if (due.length) {
-			const referenced = await this.referencedKeys();
-			for (const m of due) {
-				try {
-					if (referenced.has(m.key)) {
-						await unmark(backend, m.key);
-						kept++;
-						continue;
+			// Watching starts before the notes are read, so no note slips through in between.
+			const watch = this.watchLinks();
+			try {
+				const referenced = await this.referencedKeys();
+				/** A note here links the file, also one that arrived a moment ago. Null: stop, a note could not be read. */
+				const linked = async (key: string): Promise<boolean | null> => {
+					await watch.settle();
+					if (watch.error() !== null) return null;
+					return referenced.has(key) || watch.keys.has(key);
+				};
+				let done = 0;
+				let stopped = false;
+				await runLimited(due, DELETE_CONCURRENCY, async (m) => {
+					if (stopped) return;
+					try {
+						// Asked again after reading the mark: a note may have arrived meanwhile.
+						let use = await linked(m.key);
+						if (use === false) {
+							if (!(await stillMarked(backend, m))) return;
+							use = await linked(m.key);
+						}
+						if (use === null) {
+							if (!stopped) failed.push(t("marks.stopped", { error: watch.error() ?? "" }));
+							stopped = true;
+							return;
+						}
+						if (use) {
+							await unmark(backend, m.key);
+							kept++;
+							return;
+						}
+						await deleteOrGone(backend, m.key);
+						await deleteOrGone(backend, m.markKey);
+						deleted++;
+					} catch (err) {
+						failed.push(`${m.key} (${messageOf(err)})`);
+					} finally {
+						progress?.(++done, due.length);
 					}
-					if (!(await stillMarked(backend, m))) continue;
-					await deleteOrGone(backend, m.key);
-					await deleteOrGone(backend, m.markKey);
-					deleted++;
-				} catch (err) {
-					failed.push(`${m.key} (${messageOf(err)})`);
-				}
+				});
+			} finally {
+				watch.stop();
 			}
 		}
 		// Pointers whose file no longer exists, judged from a fresh listing. Only pointers older
@@ -325,7 +360,9 @@ export class FileActions {
 			}
 			const notice = new Notice(t("marks.deleting"), 0);
 			try {
-				const result = await this.deleteMarked(days, confirmed, backend, prefix);
+				const result = await this.deleteMarked(days, confirmed, backend, prefix, (done, count) =>
+					notice.setMessage(t("marks.deletingProgress", { done, count })),
+				);
 				notice.setMessage(
 					t("marks.done", { deleted: result.deleted, kept: result.kept }) +
 						(result.failed.length ? ` ${t("move.failed", { list: result.failed.join(", ") })}` : ""),
@@ -349,6 +386,45 @@ export class FileActions {
 			for (const key of keysLinkedIn(await vault.cachedRead(file))) keys.add(key);
 		}
 		return keys;
+	}
+
+	/**
+	 * Collects the keys of notes that arrive, change or are renamed from now on (a sync while
+	 * files are deleted), read by the same rules as `referencedKeys`. `settle` waits for the
+	 * notes still being read; `error` tells if one could not be read (a note deleted meanwhile
+	 * does not count). Always call `stop`.
+	 */
+	private watchLinks(): { keys: Set<string>; settle: () => Promise<void>; error: () => string | null; stop: () => void } {
+		const { vault } = this.ctx.app;
+		const keys = new Set<string>();
+		const reading = new Set<Promise<void>>();
+		let error: string | null = null;
+		const read = (file: TAbstractFile): void => {
+			if (!(file instanceof TFile) || !mayLink(file)) return;
+			const job: Promise<void> = vault
+				.read(file)
+				.then(
+					(text) => {
+						for (const key of keysLinkedIn(text)) keys.add(key);
+					},
+					(err: unknown) => {
+						if (vault.getAbstractFileByPath(file.path)) error ??= messageOf(err);
+					},
+				)
+				.finally(() => reading.delete(job));
+			reading.add(job);
+		};
+		const refs = [vault.on("create", read), vault.on("modify", read), vault.on("rename", (file) => read(file))];
+		return {
+			keys,
+			settle: async () => {
+				while (reading.size) await Promise.all([...reading]);
+			},
+			error: () => error,
+			stop: () => {
+				for (const ref of refs) vault.offref(ref);
+			},
+		};
 	}
 
 	cleanup(): void {

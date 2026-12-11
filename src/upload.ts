@@ -13,7 +13,7 @@ import type { StorageBackend } from "./storage/backend";
 import { messageOf } from "./render";
 import { prepareImage } from "./image";
 import { contentId, ContentIndex, exists, pointerId, renditionOf, type Preparation } from "./dedup";
-import { unmark } from "./marks";
+import { unmarkIfMarked } from "./marks";
 import { t } from "./i18n";
 
 export interface UploadContext {
@@ -175,13 +175,14 @@ export class Uploader {
 			// Rewriting the pointer marks the file as used again, so clean-up leaves it alone for a
 			// while. If that fails, the file is not protected: upload it instead of linking it.
 			// Checking once more afterwards narrows the window in which another device removes it.
-			// A file marked for deletion is needed again: take the mark back. If that fails, upload
-			// instead (a new key), so nothing linked from now on is still marked.
+			// A file marked for deletion is needed again: take the mark back. If it is marked and
+			// that fails (credentials that may not delete), upload instead (a new key), so nothing
+			// linked from now on is still marked.
 			if (
 				existing &&
 				(await this.index.remember(pointer, existing, vaultKey)) &&
 				(await exists(backend, existing).catch(() => false)) &&
-				(await unmark(backend, existing).then(
+				(await unmarkIfMarked(backend, existing).then(
 					() => true,
 					() => false,
 				))
@@ -218,7 +219,9 @@ export class Uploader {
 			await this.ctx.resolver.prime(ref, file, stored);
 		}
 		// The same bytes may have been stored (and marked for deletion) under this key before.
-		await unmark(backend, ref.key);
+		// Only an existing mark is deleted, and the upload never fails over it: it is stored and
+		// linked, and showing it later takes the mark back.
+		await unmarkIfMarked(backend, ref.key).catch(() => undefined);
 		if (pointer) await this.index.remember(pointer, ref.key, vaultKey);
 		return { ref, name, bytes: file.size, originalBytes: original.size };
 	}

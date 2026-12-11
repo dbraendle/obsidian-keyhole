@@ -10,20 +10,42 @@ import { bytes, MemoryBackend } from "./memory-backend";
 
 const DAY = 24 * 3600 * 1000;
 
-/** A vault whose notes are text in a map. */
+/** A vault whose notes are text in a map, with the events a sync fires. */
 function fakeVault(notes: Record<string, string>) {
 	const file = (path: string) => Object.assign(Object.create(TFile.prototype) as TFile, { path, extension: path.split(".").pop() ?? "" });
 	const unreadable = new Set<string>();
+	const listeners = new Map<object, { name: string; callback: (f: TFile) => void }>();
+	const read = async (f: { path: string }) => {
+		if (unreadable.has(f.path)) throw new Error("cannot read");
+		return notes[f.path] ?? "";
+	};
 	return {
 		unreadable,
+		listeners,
 		getFiles: () => Object.keys(notes).map(file),
 		getMarkdownFiles: () => Object.keys(notes).filter((p) => p.endsWith(".md")).map(file),
-		cachedRead: async (f: { path: string }) => {
-			if (unreadable.has(f.path)) throw new Error("cannot read");
-			return notes[f.path] ?? "";
+		getAbstractFileByPath: (path: string) => (path in notes ? file(path) : null),
+		cachedRead: read,
+		read,
+		on(name: string, callback: (f: TFile) => void) {
+			const ref = {};
+			listeners.set(ref, { name, callback });
+			return ref;
+		},
+		offref(ref: object) {
+			listeners.delete(ref);
+		},
+		/** A note arrives or changes, as a sync writes it. */
+		sync(path: string, text: string) {
+			const event = path in notes ? "modify" : "create";
+			notes[path] = text;
+			for (const l of [...listeners.values()]) if (l.name === event) l.callback(file(path));
 		},
 	};
 }
+
+/** Lets background work (unmarking after a file was shown) finish. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** A FileActions on an in-memory storage with a clock, and a vault of notes given as text. */
 function setup(notes: Record<string, string>, settings: Partial<KeyholeSettings> = {}) {
@@ -180,6 +202,151 @@ describe("deleting marked files: by the age of the mark only", () => {
 		await env.actions.deleteMarked(30);
 		expect(env.backend.objects.has(key)).toBe(false);
 		expect(env.backend.text(foreign)).toBe("b");
+	});
+});
+
+describe("deleting marked files: notes that sync in meanwhile, large runs", () => {
+	it("keeps a file that a note arriving during the run links, and stops listening afterwards", async () => {
+		const env = setup({ "Old.md": "nothing here" });
+		const linked = await markedFile(env, "arrives", "arrives.pdf", 45);
+		const other = await markedFile(env, "other", "other.pdf", 45);
+		// The sync writes a note that links `linked` while its mark is being read.
+		const get = env.backend.get.bind(env.backend);
+		env.backend.get = async (key) => {
+			if (key === markKeyOf(linked)) env.vault.sync("New.md", `![](keyhole://main/${linked})`);
+			return get(key);
+		};
+		const result = await env.actions.deleteMarked(30);
+		expect(result).toMatchObject({ deleted: 1, kept: 1, failed: [] });
+		expect(env.backend.text(linked)).toBe("arrives");
+		expect(env.backend.objects.has(markKeyOf(linked) ?? "")).toBe(false);
+		expect(env.backend.objects.has(other)).toBe(false);
+		expect(env.vault.listeners.size).toBe(0);
+	});
+
+	it("reads a note changed or renamed during the run, not only new ones", async () => {
+		const env = setup({ "Note.md": "first draft" });
+		const key = await markedFile(env, "edited", "edited.pdf", 45);
+		const get = env.backend.get.bind(env.backend);
+		env.backend.get = async (k) => {
+			env.vault.sync("Note.md", `now links keyhole://main/${key}`);
+			return get(k);
+		};
+		expect(await env.actions.deleteMarked(30)).toMatchObject({ deleted: 0, kept: 1 });
+		expect(env.backend.text(key)).toBe("edited");
+	});
+
+	it("stops deleting when a note that arrives cannot be read", async () => {
+		const env = setup({});
+		const key = await markedFile(env, "one", "one.pdf", 45);
+		const get = env.backend.get.bind(env.backend);
+		env.backend.get = async (k) => {
+			env.vault.unreadable.add("Broken.md");
+			env.vault.sync("Broken.md", "?");
+			return get(k);
+		};
+		const result = await env.actions.deleteMarked(30);
+		expect(result.deleted).toBe(0);
+		expect(result.failed).toHaveLength(1);
+		expect(env.backend.text(key)).toBe("one");
+		expect(env.vault.listeners.size).toBe(0);
+	});
+
+	it("stops listening when the run fails", async () => {
+		const env = setup({ "Broken.md": "" });
+		env.vault.unreadable.add("Broken.md");
+		await markedFile(env, "one", "one.pdf", 45);
+		await expect(env.actions.deleteMarked(30)).rejects.toThrow();
+		expect(env.vault.listeners.size).toBe(0);
+	});
+
+	it("handles a few files at a time, tells its progress, and still reads each mark right before deleting", async () => {
+		const env = setup({});
+		const keys: string[] = [];
+		for (let i = 0; i < 10; i++) keys.push(await markedFile(env, `file ${i}`, `f${i}.pdf`, 45));
+		// Another device takes one mark back while the run is under way.
+		const spared = keys[7] ?? "";
+		let running = 0;
+		let most = 0;
+		const del = env.backend.delete.bind(env.backend);
+		env.backend.delete = async (key) => {
+			running++;
+			most = Math.max(most, running);
+			if (key === keys[0]) env.backend.objects.delete(markKeyOf(spared) ?? "");
+			await settle();
+			running--;
+			return del(key);
+		};
+		const progress: [number, number][] = [];
+		const result = await env.actions.deleteMarked(30, undefined, env.backend, "", (done, count) => progress.push([done, count]));
+		expect(result.deleted).toBe(9);
+		expect(env.backend.text(spared)).toBe("file 7");
+		expect(most).toBeGreaterThan(1);
+		expect(most).toBeLessThanOrEqual(4);
+		expect(progress).toHaveLength(10);
+		expect(progress.at(-1)).toEqual([10, 10]);
+	});
+});
+
+describe("marking on this device", () => {
+	it("is not undone by this device having shown the file before", async () => {
+		const env = setup({});
+		const key = await keyFor("seen", "seen.jpg");
+		await env.backend.put(key, bytes("seen"));
+		env.keeper.used(key);
+		await settle();
+		await env.actions.markForDeletion(key);
+		await env.keeper.sweep();
+		expect((await listMarks(env.backend, "")).map((m) => m.key)).toEqual([key]);
+	});
+});
+
+describe("uploads with credentials that may not delete (no s3:DeleteObject)", () => {
+	const denyDeletes = (backend: MemoryBackend) => {
+		let attempts = 0;
+		backend.delete = async () => {
+			attempts++;
+			throw Object.assign(new Error("forbidden"), { status: 403 });
+		};
+		return () => attempts;
+	};
+	const uploader = (env: ReturnType<typeof setup>) =>
+		new Uploader({
+			app: {} as never,
+			settings: () => env.settings,
+			backend: () => env.backend,
+			resolver: env.ctx.resolver,
+			encryptionKey: async () => null,
+		});
+
+	it("upload without asking to delete anything when the file is not marked", async () => {
+		const env = setup({});
+		const attempts = denyDeletes(env.backend);
+		const stored = await uploader(env).store(new File([bytes("fresh")], "a.txt", { type: "text/plain" }), "a.txt", false);
+		expect(env.backend.text(stored.ref.key)).toBe("fresh");
+		expect(attempts()).toBe(0);
+	});
+
+	it("still upload when the file is marked and the mark cannot be taken back", async () => {
+		const env = setup({});
+		const file = new File([bytes("again")], "a.txt", { type: "text/plain" });
+		const first = await uploader(env).store(file, "a.txt", false);
+		await env.actions.markForDeletion(first.ref.key);
+		denyDeletes(env.backend);
+		await expect(uploader(env).store(file, "a.txt", false)).resolves.toMatchObject({ ref: { key: first.ref.key } });
+	});
+
+	it("reuse a file that is not marked, and upload anew instead of reusing a marked file they cannot unmark", async () => {
+		const env = setup({}, { dedupUploads: true });
+		const first = await uploader(env).store(new File([bytes("dedup me")], "a.txt", { type: "text/plain" }), "a.txt", false);
+		const attempts = denyDeletes(env.backend);
+		const reused = await uploader(env).store(new File([bytes("dedup me")], "b.txt", { type: "text/plain" }), "b.txt", false);
+		expect(reused.ref.key).toBe(first.ref.key);
+		expect(attempts()).toBe(0);
+		await env.backend.put(markKeyOf(first.ref.key) ?? "", bytes("mark"));
+		const fresh = await uploader(env).store(new File([bytes("dedup me")], "c.txt", { type: "text/plain" }), "c.txt", false);
+		expect(fresh.ref.key).not.toBe(first.ref.key);
+		expect(env.backend.text(fresh.ref.key)).toBe("dedup me");
 	});
 });
 

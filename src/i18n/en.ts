@@ -400,6 +400,8 @@ export const en = {
 	"marks.confirm.text": "1 file ({size}) was marked for deletion at least {days} days ago and will be deleted from your storage for good. If a note in this vault links it, it is kept and its mark taken back. Update Keyhole to 0.12 on all your devices first: older versions do not take marks back. A device that has not been used for that long may still need the file; once deleted, it cannot be brought back.|{count} files ({size}) were marked for deletion at least {days} days ago and will be deleted from your storage for good. Files that a note in this vault links are kept and their marks taken back. Update Keyhole to 0.12 on all your devices first: older versions do not take marks back. A device that has not been used for that long may still need some of them; once deleted, they cannot be brought back.",
 	"marks.confirm": "Delete for good",
 	"marks.deleting": "Keyhole: deleting marked files…",
+	"marks.deletingProgress": "Keyhole: deleting marked files… {done} of {count}",
+	"marks.stopped": "stopped early: a note that changed meanwhile could not be read ({error}), so the remaining files were left alone",
 	"marks.done": "Keyhole: marked files deleted. Deleted: {deleted}. Kept because a note here uses them: {kept}.",
 	"marks.nothingOld": "Keyhole: no file was marked for deletion {days} or more days ago.",
 	"marks.noClock": "Your storage does not tell its time, so Keyhole cannot tell safely how long ago files were marked. Nothing was deleted.",
