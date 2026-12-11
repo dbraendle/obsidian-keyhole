@@ -21,6 +21,8 @@ import { chooseVaultId, migrateStorageSecret, migrateVaultKey, rememberVaultId, 
 import { setupOffer } from "./setup-rules";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
 import { MarkKeeper } from "./marks";
+import { cursorTargetFor, menuTargetFor } from "./embed-target";
+import { placeCursorAfterEmbed } from "./editor-cursor";
 
 const MB = 1024 * 1024;
 const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
@@ -277,7 +279,7 @@ export default class KeyholePlugin extends Plugin {
 	}
 
 	/**
-	 * Per window: a context menu for Keyhole files, and opening keyhole:// links
+	 * Per window: a context menu for Keyhole files, the cursor on a click into an embed, and opening keyhole:// links
 	 * (Obsidian hands external links to window.open, which cannot load our scheme).
 	 */
 	private attachWindow(win: Window): void {
@@ -286,7 +288,7 @@ export default class KeyholePlugin extends Plugin {
 			"contextmenu",
 			(evt) => {
 				const node = evt.target as Node | null;
-				const target = node?.instanceOf(Element) ? node.closest("img.keyhole-target, .keyhole-embed") : null;
+				const target = node?.instanceOf(Element) ? menuTargetFor(node) : null;
 				const ref = parseUrl(target?.getAttribute("data-keyhole-src"));
 				if (!ref || ref.alias !== this.settings.alias) return;
 				evt.preventDefault();
@@ -295,6 +297,14 @@ export default class KeyholePlugin extends Plugin {
 			},
 			{ capture: true },
 		);
+
+		// A click on a Keyhole embed in Live Preview places the cursor, as it does anywhere else in a note.
+		this.registerDomEvent(win.document, "click", (evt) => {
+			if (evt.button !== 0 || evt.defaultPrevented) return;
+			const node = evt.target as Node | null;
+			const embed = node?.nodeType === Node.ELEMENT_NODE ? cursorTargetFor(node as Element) : null;
+			if (embed) placeCursorAfterEmbed(embed);
+		});
 
 		const original = win.open.bind(win);
 		let active = true;

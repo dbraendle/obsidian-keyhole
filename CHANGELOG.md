@@ -18,6 +18,8 @@
 - **Several vaults on one phone.** Obsidian shares one keychain between all vaults on phones and tablets, so two vaults with different storages overwrote each other's secrets and encryption key. Keyhole now keeps them per vault, named after a random vault id it adds to the settings once. Secrets and keys saved by earlier versions are carried over automatically (a storage secret only if it was saved for the configured address, a key only if it is the vault's key) and stay where they were for other vaults; nobody is asked again for a secret this device has.
 - The set-up guide opens on its own only on a truly new device. A device that worked with the vault's storage before (a secret saved, a connection test passed) or holds a Keyhole secret or key gets a one-time notice about what is missing instead.
 - Settings: the vault-wide actions (file overview, clean-up, deleting marked files with its number of days, bringing all files back) are now together under **Tools**. "Clear cache" stays with the offline cache.
+- Editing view (Live Preview): a click on a Keyhole file card, PDF header or status line places the cursor at the end of its line, so you can keep writing below it. Before, the click went nowhere. Buttons, links, audio and video controls and PDF pages work as before.
+- Editing view: a right click on the bottom-right corner of a Keyhole picture (where Obsidian puts its resize handle) or on the buttons over it opens Keyhole's menu instead of Obsidian's image menu, whose items do nothing for these files.
 
 ## 0.11.6
 
