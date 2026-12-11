@@ -18,18 +18,13 @@ import { LocalAttachmentHint } from "./hint";
 import { initLanguage, t } from "./i18n";
 import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, S3_SECRET_ID } from "./secrets";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
-import { MIN_TRASH_DAYS, TrashHealer } from "./trash";
+import { TrashHealer } from "./trash";
 
 const MB = 1024 * 1024;
 const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
 
 /** Device-local: the set-up guide was shown on this device. */
 const SETUP_SEEN_KEY = "keyhole-setup-seen";
-/** When this device last emptied the trash on its own (device-local, not synced). */
-const TRASH_RUN_KEY = "keyhole-trash-last-run";
-/** Whether this device empties the trash on its own (device-local, not synced: one device is enough). */
-const TRASH_AUTO_KEY = "keyhole-trash-auto-empty";
-const HOUR_MS = 3600 * 1000;
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
@@ -201,10 +196,6 @@ export default class KeyholePlugin extends Plugin {
 			this.registerEvent(this.app.workspace.on("window-open", (_win, win) => this.watchWindow(win)));
 			this.reapplyToolbar();
 			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
-			// First checked 15 minutes after start (time for notes to sync in), then hourly.
-			const first = window.setTimeout(() => void this.emptyTrashOnSchedule(), 15 * 60 * 1000);
-			this.register(() => window.clearTimeout(first));
-			this.registerInterval(window.setInterval(() => void this.emptyTrashOnSchedule(), HOUR_MS));
 		});
 
 		this.addCommand({
@@ -595,41 +586,6 @@ export default class KeyholePlugin extends Plugin {
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
 		this.onSettingsChanged();
-	}
-
-	/**
-	 * Empties the trash on its own if that is turned on: at most once a day per device, never
-	 * files younger than MIN_TRASH_DAYS, and files a note here still links go back instead.
-	 */
-	private async emptyTrashOnSchedule(): Promise<void> {
-		if (!this.autoEmptyHere() || !this.secretUsable()) return;
-		const last = Number(this.app.loadLocalStorage(TRASH_RUN_KEY) ?? 0);
-		if (Date.now() - last < 24 * HOUR_MS) return;
-		this.app.saveLocalStorage(TRASH_RUN_KEY, String(Date.now()));
-		try {
-			const result = await this.files.emptyTrash(Math.max(MIN_TRASH_DAYS, this.settings.trashAutoDeleteDays));
-			if (result.removed || result.restored || result.failed.length) {
-				new Notice(
-					t("trash.autoDone", { removed: result.removed, restored: result.restored }) +
-						(result.failed.length ? ` ${t("move.failed", { list: result.failed.join(", ") })}` : ""),
-					10000,
-				);
-			}
-		} catch (err) {
-			console.warn("Keyhole: emptying the trash failed", err);
-		}
-	}
-
-	/**
-	 * Automatic emptying is switched on per device and never synced: if every device emptied,
-	 * they would race each other. One device that runs often is enough.
-	 */
-	autoEmptyHere(): boolean {
-		return this.app.loadLocalStorage(TRASH_AUTO_KEY) === "1";
-	}
-
-	setAutoEmptyHere(on: boolean): void {
-		this.app.saveLocalStorage(TRASH_AUTO_KEY, on ? "1" : null);
 	}
 
 	/** The storage address and account are filled in (they sync with the vault). */

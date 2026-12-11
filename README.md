@@ -103,35 +103,31 @@ To move everything at once, open the **File overview** and press **Move all**: e
 
 Deleting a link does not delete the file. **Clean up storage** compares your storage with the notes of this vault and lists files no note uses anymore; you pick what to remove. Only files that Keyhole uploaded under this vault's key prefix are listed, never other files in the same bucket. Files from the last 7 days are hidden by default, because notes on other devices may not have synced yet.
 
-### The trash, and why Keyhole is careful about deleting
+### The trash, and why Keyhole never deletes for good
 
 Keyhole can never know for sure that a file is no longer needed. It only sees the notes on the device it runs on. A phone that has not synced for months, a laptop that was off, or a script that writes notes while Obsidian is closed may all still link a file that looks unused here. A file deleted from the storage is gone for every one of them.
 
-So Keyhole does not delete files right away. **Removing a file (clean-up, or "Delete from storage" in a note) moves it to the trash**: the folder `trash/<date>/<copy id>/` in your storage (every copy gets an id of its own, so a trash entry is never overwritten or reused), next to the file (under the key prefix it was uploaded with). Then:
+So **Keyhole does not delete files.** Removing a file (clean-up, or "Move to the trash in storage" on a file in a note) moves it to the trash: the folder `trash/<date>/<copy id>/` in your storage, next to the file (under the key prefix it was uploaded with). Every copy gets an id of its own, so a trash entry is never overwritten or reused.
 
-- **Files come back on their own.** When a device needs a file that is in the trash (a note shows it, a video plays it), Keyhole brings it back to where it was. The old phone that syncs after months just works. On storage that can only copy (S3, servers without the move request), the copy in the trash stays until the trash is emptied, so two devices working on the same file at the same moment can never remove both copies.
-- **Only emptying the trash deletes for good.** "Empty trash" (settings, or in clean-up) shows how much is there and asks first. Files that a link in this vault still points to are put back instead of deleted. Keyhole reads every text file of the vault for links (notes, canvases, CSV, YAML, JSON, code …, also bare URLs in text, under any storage name), once more right before deleting, and keeps listening for notes that sync in while it deletes. Before removing a copy whose file is back in place, it checks that the file in place really is that file; if it cannot tell, both stay and you are told.
-- **Emptying automatically is possible, but off by default, and switched on per device.** Turn it on on one device that runs regularly and syncs the whole vault, not on all of them; the setting is not synced. You choose after how many days (at least 30, counted from the day a file went into the trash). It runs at most once a day, about 15 minutes after Obsidian starts, and also puts back every file a note here still links. Think of it as "after this long, I accept that a device which has not synced since loses these files".
+- **Files come back on their own.** When a device needs a file that is in the trash (a note shows it, a video plays it), Keyhole brings it back to where it was. The old phone that syncs after months just works. On storage that can only copy (S3, servers without the move request), the copy in the trash stays where it is.
+- **Keyhole does not empty the trash in this version.** Deciding safely, across devices, which copies may go for good turned out to be harder than it looks: every approach we built and reviewed still had a way to lose a file when two devices acted at the same moment. Until there is one we trust, emptying is up to you.
+- **To free space**, delete old date folders under `trash/` in your storage with its own tools (the provider's web console, a file manager, `rclone`). Pick an age you are comfortable with, for example everything older than a few months: a device that has not synced for that long would lose those files. Files in `trash/` that a note still links come back on their own as long as they are there.
 
-Moving does not replace a file and never deletes one because something is in the way (one exception under "Known limits"). Emptying deletes exactly the copies it checked: since trash keys are never reused, nothing else can be at such a key by then. Days and ages come from the storage's clock where it tells it, otherwise from the device's.
-
-The trash can be turned off (settings, "Trash in the storage"). Then removing deletes right away, as in versions before 0.12.
+Moving does not replace a file and never deletes one because something is in the way (one exception under "Known limits"). Days come from the storage's clock where it tells it, otherwise from the device's.
 
 #### Known limits
 
-These are deliberate: each one keeps a file rather than risk losing it, or costs a second step. Some were tried and taken out again because they made deleting less safe.
+These are deliberate: each one keeps a file rather than risk losing it.
 
-- **Files moved to the trash today or yesterday are never deleted for good**, not even by hand; they can be emptied from the day after tomorrow. Other devices always move files into today's trash folder, so a folder that is being emptied can never be one another device is moving a file into at that moment. (Deleting fresh entries raced with exactly that.)
-- **Changing the key prefix leaves the old trash where it is.** "Empty trash" only looks at the trash of the current prefix. Files trashed under an earlier prefix stay in `<old prefix>/trash/` and still come back on their own when a note needs them, but they are not listed or emptied. To empty them, switch the prefix back for a moment. (Remembering old prefixes was tried; it could reach into another vault's trash after a storage change.)
-- **Emptying by hand can take two runs** on storage that can only copy (S3 and R2, WebDAV servers without move, Keyhole servers before 0.8): the first run puts linked files back, the second removes the copies they were put back from. (Doing both in one run raced with another device moving the same file back.)
-- **Copies of files larger than 50 MB are not verified**, so a leftover copy of such a file stays in the trash until you remove it by hand in the storage.
-- **On a phone, files larger than 100 MB (or of unknown size) are not copied through the phone.** This only matters where the storage cannot move files itself (see above); remove such files on a computer.
+- **The trash grows until you empty it yourself** (see above). Clean-up and "Move to the trash in storage" never free space by themselves.
+- **Changing the key prefix leaves the old trash where it is.** Files trashed under an earlier prefix stay in `<old prefix>/trash/` and still come back on their own when a note needs them.
+- **On a phone, files larger than 100 MB (or of unknown size) are not copied through the phone.** This only matters where the storage cannot move files itself; move such files to the trash on a computer.
 - **Copying through the device has a short window.** Where the storage cannot move or copy by itself (Keyhole servers before 0.8, WebDAV servers without move or copy, S3 services that do not support conditional copies), Keyhole checks that the target is free and then writes it. A file written to the same name by another device in that moment would be replaced. Because a name always stands for exactly one content, it would be replaced by the same file.
 - **The Keyhole server moves files only within one disk.** If its data folder spans several file systems (a mount inside it), a move across them is refused and Keyhole copies the file through the device instead, with the limits above.
-- **A device that shows a file from Keyhole's offline cache** does not notice that the file went to the trash, so it does not bring it back. Emptying still puts back every file a link in the vault points to.
-- **Links in hidden folders** (starting with a dot) are not seen by Obsidian, so they do not count. Every file in the vault is read for links, whatever its size, except known media and archive formats (pictures, audio, video, PDF, ZIP …). A very large file of an unusual format is read too, which can make emptying slow on a phone; skipping files was tried and lost linked files.
-- **If a note arrives while the trash is emptied and cannot be read,** emptying stops and tells you; run it again later.
-- **Several vaults in one storage** need one key prefix each; otherwise they share one trash, and emptying it in one vault can remove a file the other still uses.
+- **A device that shows a file from Keyhole's offline cache** does not notice that the file went to the trash, so it does not bring it back; another device will when it needs the file.
+- **Links in hidden folders** (starting with a dot) are not seen by Obsidian, so clean-up does not count them. Every other file in the vault is read for links, whatever its size, except known media and archive formats (pictures, audio, video, PDF, ZIP …). A very large file of an unusual format is read too, which can make clean-up slow on a phone; skipping files was tried and missed links.
+- **If a note arrives during clean-up and cannot be read,** clean-up stops and tells you; run it again later.
+- **Several vaults in one storage** need one key prefix each; otherwise clean-up in one vault can move a file the other still uses to the trash (it comes back when needed, but it is confusing).
 
 ### End-to-end encryption (optional)
 

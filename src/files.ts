@@ -12,7 +12,7 @@ import { sizeWithin, TEST_KEY, type StorageBackend, type StoredObject } from "./
 import { danglingPointers, dropPointers, exists, recentlyUsedKeys, tagOf } from "./dedup";
 import { sha256Hex } from "./crypto";
 import { decrypt, objectId } from "./e2e/format";
-import { listTrash, moveToTrash, planTrash, relocate, TooLargeToCopyError, trashEntries, trashPrefixFor, type TrashEntry, type TrashHealer } from "./trash";
+import { listTrash, moveToTrash, planTrash, relocate, TooLargeToCopyError, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
 
 export interface FilesContext {
 	app: App;
@@ -211,16 +211,14 @@ export class FileActions {
 
 	private async confirmDelete(ref: KeyholeRef, note: TFile): Promise<void> {
 		const others = await this.usedIn(ref, note);
-		const trash = this.ctx.settings().trashEnabled;
 		const text =
-			t(trash ? "files.delete.trashText" : "files.delete.text", { name: displayName(ref) }) +
+			t("files.delete.trashText", { name: displayName(ref) }) +
 			(others.length
-				? ` ${t(trash ? "files.delete.othersTrash" : "files.delete.others", { count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })}`
+				? ` ${t("files.delete.othersTrash", { count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })}`
 				: "");
-		new ConfirmModal(this.ctx.app, t(trash ? "files.delete.trashTitle" : "files.delete.title"), text, t(trash ? "cleanup.confirm.trash" : "files.delete.confirm"), async () => {
+		new ConfirmModal(this.ctx.app, t("files.delete.trashTitle"), text, t("cleanup.confirm.trash"), async () => {
 			try {
-				const leftovers = await this.removeFromStorage(ref.key);
-				if (leftovers.length) new Notice(t("files.pointerLeft", { list: leftovers.join(", ") }), 10000);
+				await this.removeFromStorage(ref.key);
 				await this.ctx.resolver.invalidate(ref);
 				await this.ctx.app.vault.process(note, (current) => {
 					let out = current;
@@ -229,29 +227,26 @@ export class FileActions {
 					}
 					return out;
 				});
-				new Notice(t(trash ? "files.trashed" : "files.deleted", { name: displayName(ref) }));
+				new Notice(t("files.trashed", { name: displayName(ref) }));
 			} catch (err) {
 				new Notice(t("notice.error", { message: messageOf(err) }));
 			}
 		}, true).open();
 	}
 
-	/** Moves a file to the trash, or deletes it right away if the trash is turned off. */
-	async removeFromStorage(key: string): Promise<string[]> {
+	/**
+	 * Moves a file to the trash in the storage. In this version Keyhole never deletes a file
+	 * for good: every removal ends in the trash, and the trash is not emptied by Keyhole.
+	 */
+	async removeFromStorage(key: string): Promise<void> {
 		const settings = this.ctx.settings();
 		const backend = this.ctx.backend();
-		const leftovers: string[] = [];
 		try {
-			if (settings.trashEnabled) {
-				// The day comes from the storage's clock if it tells it: a device with a clock far
-				// behind must not file a fresh entry under a day long past.
-				const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
-				// The pointer stays while the file is in the trash: a new upload of it brings it back.
-				await moveToTrash(backend, key, normalizePrefix(settings.keyPrefix), now, this.ctx.maxDeviceCopyBytes());
-			} else {
-				await backend.delete(key);
-				leftovers.push(...(await dropPointers(backend, key, [settings.keyPrefix, trashPrefixFor(key, settings.keyPrefix)])));
-			}
+			// The day comes from the storage's clock if it tells it: a device with a clock far
+			// behind must not file a fresh entry under a day long past.
+			const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
+			// The pointer stays while the file is in the trash: a new upload of it brings it back.
+			await moveToTrash(backend, key, normalizePrefix(settings.keyPrefix), now, this.ctx.maxDeviceCopyBytes());
 		} catch (err) {
 			// Already gone (another device removed it, or the answer to an earlier try was lost): done.
 			// Servers report that differently (404, rclone 403), so ask whether it is still there.
@@ -261,12 +256,9 @@ export class FileActions {
 				}
 				throw err;
 			}
-			// Without the trash the file is gone for good, however that happened: its pointers go.
-			if (!settings.trashEnabled) leftovers.push(...(await dropPointers(backend, key, [settings.keyPrefix, trashPrefixFor(key, settings.keyPrefix)])));
 		} finally {
 			this.ctx.healer.forget();
 		}
-		return leftovers;
 	}
 
 	/**
@@ -432,38 +424,6 @@ export class FileActions {
 			if ((err as { status?: number }).status === 404) return [];
 			throw err;
 		}
-	}
-
-	/** "Empty trash" by hand: shows what is there and asks before deleting anything for good. */
-	async confirmEmptyTrash(): Promise<void> {
-		let entries: TrashEntry[];
-		try {
-			entries = await this.trashContents();
-		} catch (err) {
-			new Notice(t("notice.error", { message: messageOf(err) }));
-			return;
-		}
-		if (!entries.length) {
-			// Nothing to delete, but pointers left behind by earlier deletes are still swept.
-			await this.emptyTrash(0).catch(() => undefined);
-			new Notice(t("trash.nothing"));
-			return;
-		}
-		const size = formatBytes(entries.reduce((sum, e) => sum + e.size, 0));
-		new ConfirmModal(this.ctx.app, t("trash.confirm.title"), t("trash.confirm.text", { count: entries.length, size }), t("trash.confirm"), async () => {
-			const notice = new Notice(t("trash.emptying"), 0);
-			try {
-				const result = await this.emptyTrash(0);
-				const problems = [...result.kept, ...result.failed];
-				notice.setMessage(
-					t("trash.done", { removed: result.removed, restored: result.restored }) +
-						(problems.length ? ` ${t("move.failed", { list: problems.join(", ") })}` : ""),
-				);
-			} catch (err) {
-				notice.setMessage(t("notice.error", { message: messageOf(err) }));
-			}
-			window.setTimeout(() => notice.hide(), 10000);
-		}, true).open();
 	}
 
 	/** Collects the keys all notes and canvases in this vault refer to. */
@@ -841,37 +801,28 @@ class CleanupModal extends Modal {
 		return (await recentlyUsedKeys(backend, pointers, prefix, cutoff).catch(() => new Set([key]))).has(key);
 	}
 
-	/** One line about the trash, with a way to empty it. */
+	/** One line about the trash. Keyhole does not empty it in this version (see the README). */
 	private renderTrash(contentEl: HTMLElement): void {
 		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
 		const entries = trashEntries(this.objects, prefix);
 		if (!entries.length) return;
 		const size = formatBytes(entries.reduce((sum, o) => sum + o.size, 0));
-		new Setting(contentEl)
-			.setName(t("trash.summary", { count: entries.length, size }))
-			.setDesc(t("trash.summary.desc"))
-			.addButton((b) => b.setButtonText(t("settings.trash.empty")).onClick(() => {
-				this.close();
-				void this.actions.confirmEmptyTrash();
-			}));
+		new Setting(contentEl).setName(t("trash.summary", { count: entries.length, size })).setDesc(t("trash.summary.desc"));
 	}
 
 	private updateButton(): void {
 		if (!this.deleteButton) return;
 		const bytes = this.objects.filter((o) => this.selected.has(o.key)).reduce((s, o) => s + o.size, 0);
-		const label = this.ctx.settings().trashEnabled ? "cleanup.trash" : "cleanup.delete";
-		this.deleteButton.setText(t(label, { count: this.selected.size, size: formatBytes(bytes) }));
+		this.deleteButton.setText(t("cleanup.trash", { count: this.selected.size, size: formatBytes(bytes) }));
 		this.deleteButton.disabled = this.selected.size === 0;
 	}
 
 	private async deleteSelected(): Promise<void> {
 		const keys = [...this.selected];
 		if (!keys.length) return;
-		const trash = this.ctx.settings().trashEnabled;
-		const confirmText = t(trash ? "cleanup.confirm.trashText" : "cleanup.confirm.text", { count: keys.length });
-		const confirmButton = t(trash ? "cleanup.confirm.trash" : "files.delete.confirm");
-		new ConfirmModal(this.app, t(trash ? "cleanup.confirm.trashTitle" : "cleanup.confirm.title"), confirmText, confirmButton, async () => {
-			const notice = new Notice(t(trash ? "cleanup.trashing" : "cleanup.deleting", { count: keys.length }), 0);
+		const confirmText = t("cleanup.confirm.trashText", { count: keys.length });
+		new ConfirmModal(this.app, t("cleanup.confirm.trashTitle"), confirmText, t("cleanup.confirm.trash"), async () => {
+			const notice = new Notice(t("cleanup.trashing", { count: keys.length }), 0);
 			let deleted = 0;
 			const failed: string[] = [];
 			// The dialog may have been open for a while: ask the storage and the notes again and
@@ -906,8 +857,7 @@ class CleanupModal extends Modal {
 					if (!this.includeRecent && (await this.linkedAgainRecently(key, prefix))) continue;
 					// … then remove at once, unless a note arrived meanwhile: no waiting in between.
 					if (!watch.quiet() || linked.has(key)) continue;
-					const leftovers = await this.actions.removeFromStorage(key);
-					failed.push(...leftovers.map((k) => `${k} (${t("trash.pointerLeft")})`));
+					await this.actions.removeFromStorage(key);
 					await this.ctx.resolver.invalidate({ alias: this.ctx.settings().alias, key });
 					deleted++;
 				} catch (err) {
@@ -917,7 +867,7 @@ class CleanupModal extends Modal {
 			// Also report a note that arrived unreadable after the last file.
 			await watch.settled().catch((err: unknown) => failed.push(messageOf(err)));
 			});
-			notice.setMessage(t(trash ? "cleanup.trashed" : "cleanup.done", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
+			notice.setMessage(t("cleanup.trashed", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
 			window.setTimeout(() => notice.hide(), 8000);
 			this.selected.clear();
 			// List again: the trash line and the counts change with what was moved.

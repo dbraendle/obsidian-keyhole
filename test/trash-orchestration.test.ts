@@ -132,20 +132,18 @@ describe("emptying the trash (Codex review, round 2)", () => {
 describe("removing", () => {
 	it("treats a file that is already gone as removed", async () => {
 		const { actions } = setup({});
-		await expect(actions.removeFromStorage(await keyFor("x", "x.pdf"))).resolves.toEqual([]);
+		await expect(actions.removeFromStorage(await keyFor("x", "x.pdf"))).resolves.toBeUndefined();
 	});
 
-	it("reports pointers it could not remove when deleting without the trash", async () => {
+	it("never deletes for good: removing always ends in the trash, and the pointer stays", async () => {
 		const key = await keyFor("c", "c.pdf");
-		const { actions, backend } = setup({}, { trashEnabled: false });
+		const { actions, backend } = setup({});
 		await backend.put(key, bytes("c"));
 		await new ContentIndex(() => backend, () => "").remember("3".repeat(64), key, null);
-		const del = backend.delete.bind(backend);
-		backend.delete = async (k) => {
-			if (k.startsWith("index/")) throw new Error("denied");
-			return del(k);
-		};
-		expect(await actions.removeFromStorage(key)).toEqual([pointerKey("", "3".repeat(64), key)]);
+		await actions.removeFromStorage(key);
+		expect(backend.objects.has(key)).toBe(false);
+		expect([...backend.objects.keys()].some((k) => k.startsWith("trash/") && k.endsWith(key))).toBe(true);
+		expect(backend.objects.has(pointerKey("", "3".repeat(64), key))).toBe(true);
 	});
 });
 
@@ -272,7 +270,7 @@ describe("Codex regression, fourth pass", () => {
 
 	it("clean-up does not remove a file re-linked while it waited for arriving notes", async () => {
 		const key = await keyFor("relinked", "relinked.pdf");
-		const { actions, backend, vault } = setup({}, { trashEnabled: false });
+		const { actions, backend, vault } = setup({});
 		await backend.put(key, bytes("relinked"));
 		// The link arrives during the removal attempt itself is covered by quiet(); here it
 		// arrives as a note before the removal: the file must stay.
