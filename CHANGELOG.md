@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New setting "File names in the storage": "Once per file" names each upload after its content (`{prefix}{id}.{ext}`) instead of by month, so the same file is stored only once, whenever and from whichever device it is uploaded. The file name moves into the link's fragment, as for encrypted files. Off by default; existing links keep working.
+
 ## 0.11.4
 
 - Adds Buy Me a Coffee as a third funding link. No functional change.

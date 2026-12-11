@@ -197,6 +197,15 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						control: { type: "text", key: "keyPrefix", placeholder: "my-vault/" },
 					},
 					{
+						name: t("settings.layout"),
+						desc: t("settings.layout.desc"),
+						control: {
+							type: "dropdown",
+							key: "keyLayout",
+							options: { dated: t("settings.layout.dated"), flat: t("settings.layout.flat") },
+						},
+					},
+					{
 						name: t("settings.alias"),
 						render: (setting) => this.renderAlias(setting),
 					},

@@ -243,3 +243,30 @@ describe("htmlHasText", () => {
 		}
 	});
 });
+
+describe("content ids for the flat layout", () => {
+	const settings = { optimizeImages: true, imageMaxEdge: 2560, imageQuality: 85, imageMetadata: "strip" as const };
+	const original = "ab".repeat(32);
+
+	it("uses the file's own hash when it went up unchanged", async () => {
+		const { contentId } = await import("../src/upload-rules");
+		expect(await contentId(original, null)).toBe(original);
+	});
+
+	it("gives the same prepared picture the same id, and different preparations different ids", async () => {
+		const { contentId, renditionOf } = await import("../src/upload-rules");
+		const id = await contentId(original, renditionOf(settings));
+		expect(id).toMatch(/^[0-9a-f]{64}$/);
+		expect(id).not.toBe(original);
+		expect(await contentId(original, renditionOf({ ...settings }))).toBe(id);
+		expect(await contentId(original, renditionOf({ ...settings, imageMetadata: "keep" }))).not.toBe(id);
+		expect(await contentId(original, renditionOf({ ...settings, imageQuality: 80 }))).not.toBe(id);
+		expect(await contentId(original, renditionOf({ ...settings, optimizeImages: false }))).not.toBe(id);
+	});
+
+	it("ignores size and quality when pictures are not shrunk", async () => {
+		const { renditionOf } = await import("../src/upload-rules");
+		const off = { ...settings, optimizeImages: false };
+		expect(renditionOf({ ...off, imageMaxEdge: 1000, imageQuality: 50 })).toBe(renditionOf(off));
+	});
+});

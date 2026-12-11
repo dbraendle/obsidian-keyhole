@@ -1,7 +1,30 @@
+import { sha256Hex } from "./crypto";
 import { extensionForMime, kindOf } from "./mime";
 import type { KeyholeSettings } from "./settings";
 
 export const UPLOAD_CONCURRENCY = 3;
+
+/**
+ * Describes how a picture was prepared before upload. Two devices with the same settings
+ * produce the same description, even if their image encoders produce different bytes.
+ */
+export function renditionOf(settings: Pick<KeyholeSettings, "optimizeImages" | "imageMaxEdge" | "imageQuality" | "imageMetadata">): string {
+	const resize = settings.optimizeImages ? `resize=${settings.imageMaxEdge}@${settings.imageQuality}` : "resize=off";
+	return `${resize};metadata=${settings.imageMetadata}`;
+}
+
+/**
+ * Content id for the flat key layout (64 hex). It is derived from the file as it was
+ * picked, not from the bytes that go up: re-encoding a picture gives different bytes on
+ * different devices, so hashing those would store the same picture several times.
+ * A picture that was changed before upload also folds in how (see renditionOf): the same
+ * original prepared differently is a different file and must never overwrite the other
+ * one (for example a copy that kept its location over one that had it removed).
+ */
+export async function contentId(originalSha256Hex: string, rendition: string | null): Promise<string> {
+	if (rendition === null) return originalSha256Hex;
+	return sha256Hex(`keyhole-rendition-v1\n${originalSha256Hex}\n${rendition}`);
+}
 
 /** Runs `worker` over `items` with at most `limit` running at the same time, in order of start. */
 export async function runLimited<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {

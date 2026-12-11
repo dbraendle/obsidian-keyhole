@@ -2,6 +2,13 @@ import type { MetadataMode } from "./metadata";
 
 export type StorageType = "s3" | "webdav" | "keyhole";
 
+/**
+ * How new uploads are named in the storage. "dated": `{yyyy}/{mm}/{hash16}-{name}`, readable
+ * and sorted by month. "flat": `{id}.{ext}`, so the same file is stored only once, whenever
+ * and from wherever it is uploaded. Changing it only affects new uploads.
+ */
+export type KeyLayout = "dated" | "flat";
+
 export type UploadScope = "all" | "media" | "images";
 
 /**
@@ -14,6 +21,7 @@ export interface KeyholeSettings {
 	storageType: StorageType;
 	alias: string;
 	keyPrefix: string;
+	keyLayout: KeyLayout;
 
 	s3Endpoint: string;
 	s3Region: string;
@@ -74,6 +82,7 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	storageType: "s3",
 	alias: "main",
 	keyPrefix: "",
+	keyLayout: "dated",
 
 	s3Endpoint: "",
 	s3Region: "auto",

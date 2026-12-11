@@ -17,9 +17,9 @@ export interface KeyholeRef {
 	alias: string;
 	key: string;
 	/**
-	 * File name of an encrypted file. The key of an encrypted file says nothing about
-	 * it, so the name travels in the link's fragment (`…/<id>.khe#photo.jpg`), which
-	 * stays in the note and is never sent to the storage.
+	 * File name of an encrypted file or of a file under a flat key. Such keys say nothing
+	 * about the file, so the name travels in the link's fragment (`…/<id>.khe#photo.jpg`),
+	 * which stays in the note and is never sent to the storage.
 	 */
 	name?: string;
 }
@@ -34,6 +34,14 @@ export function isEncryptedKey(key: string): boolean {
 /** The id in the key of an encrypted file (a keyed hash of its content), or null. */
 export function encryptedId(key: string): string | null {
 	return /(?:^|\/)([0-9a-f]{32})\.khe$/.exec(key)?.[1] ?? null;
+}
+
+/** Last segment of a flat key: the content id plus the file's extension (`<64 hex>.jpg`). */
+const FLAT_SEGMENT_RE = /^[0-9a-f]{64}(?:\.[a-z0-9]+)?$/;
+
+/** True for keys of the flat layout (`{prefix}{id}.{ext}`), which carry no file name. */
+export function isFlatKey(key: string): boolean {
+	return FLAT_SEGMENT_RE.test(key.split("/").pop() ?? "");
 }
 
 /** The name that tells what kind of file this is: the real file name. */
@@ -73,7 +81,7 @@ export function parseUrl(url: string | null | undefined): KeyholeRef | null {
 		return null;
 	}
 	if (!isValidAlias(alias) || !isValidKey(key)) return null;
-	if (isEncryptedKey(key)) {
+	if (isEncryptedKey(key) || isFlatKey(key)) {
 		const hash = url.indexOf("#");
 		let name = "";
 		try {
@@ -130,7 +138,7 @@ export function buildKey(parts: KeyParts): string {
 	return `${prefix}${yyyy}/${mm}/${parts.hash.slice(0, 16)}-${parts.fileName}`;
 }
 
-const UPLOAD_KEY_RE = /^\d{4}\/\d{2}\/(?:[0-9a-f]{16}-[A-Za-z0-9._-]+|[0-9a-f]{32}\.khe)$/;
+const UPLOAD_KEY_RE = /^(?:\d{4}\/\d{2}\/(?:[0-9a-f]{16}-[A-Za-z0-9._-]+|[0-9a-f]{32}\.khe)|[0-9a-f]{64}(?:\.[a-z0-9]+)?|[0-9a-f]{32}\.khe)$/;
 
 /** True if the key has the shape buildKey produces under this (normalized) prefix. */
 export function isUploadKey(key: string, prefix: string): boolean {
@@ -142,6 +150,15 @@ export function buildEncryptedKey(parts: { prefix: string; date: Date; id: strin
 	const yyyy = String(parts.date.getUTCFullYear());
 	const mm = String(parts.date.getUTCMonth() + 1).padStart(2, "0");
 	return `${normalizePrefix(parts.prefix)}${yyyy}/${mm}/${parts.id}${ENCRYPTED_SUFFIX}`;
+}
+
+/**
+ * Key of the flat layout: `{prefix}{id}.{ext}`, with no date and no file name, so the same
+ * content always lands on the same key, whenever and from wherever it is uploaded.
+ * `id` is a content id (64 hex) or, for an encrypted file, its object id (32 hex, ext "khe").
+ */
+export function buildFlatKey(parts: { prefix: string; id: string; ext: string }): string {
+	return `${normalizePrefix(parts.prefix)}${parts.id}${parts.ext ? `.${parts.ext}` : ""}`;
 }
 
 /** "notes" -> "notes/", "/a//b/" -> "a/b/", "" -> "". Drops unsafe segments. */

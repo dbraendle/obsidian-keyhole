@@ -3,10 +3,10 @@ import { sha256Hex } from "./crypto";
 import { sha256HexOfBlob } from "./sha256";
 import { MULTIPART_THRESHOLD_BYTES } from "./storage/multipart";
 import { createEncryptor, encryptedSource, objectId } from "./e2e/format";
-import { buildEncryptedKey, buildKey, markdownEmbed, safeFileName, UPLOADING_ALIAS, type KeyholeRef } from "./link";
+import { buildEncryptedKey, buildFlatKey, buildKey, extensionOf, markdownEmbed, safeFileName, UPLOADING_ALIAS, type KeyholeRef } from "./link";
 import { blobSource } from "./storage/source";
 import { extensionForMime, mimeOf } from "./mime";
-import { clipboardIsRichText, nameFor, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
+import { clipboardIsRichText, contentId, nameFor, renditionOf, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import type { StorageBackend } from "./storage/backend";
@@ -143,21 +143,34 @@ export class Uploader {
 		// Large files go up in parts where the storage can do that, so they never
 		// have to fit into memory as a whole (phones run out of it).
 		const large = file.size > MULTIPART_THRESHOLD_BYTES && backend.putLarge !== undefined;
-		const hash = large ? await sha256HexOfBlob(file) : await sha256Hex(await file.arrayBuffer());
+		const hash = await hashOf(file, large);
 		const date = new Date();
+		const flat = settings.keyLayout === "flat";
 
 		let ref: KeyholeRef;
 		let source = blobSource(file);
 		let contentType: string;
 		if (vaultKey) {
 			// Encrypted: the key says nothing about the file; its name stays in the link.
+			// The id is always the keyed hash of the bytes that go up (also in the flat layout):
+			// the resolver checks it after decrypting, so the storage cannot swap files.
+			const encryptedId = await objectId(vaultKey, hash);
 			ref = {
 				alias: settings.alias,
-				key: buildEncryptedKey({ prefix: settings.keyPrefix, date, id: await objectId(vaultKey, hash) }),
+				key: flat
+					? buildFlatKey({ prefix: settings.keyPrefix, id: encryptedId, ext: "khe" })
+					: buildEncryptedKey({ prefix: settings.keyPrefix, date, id: encryptedId }),
 				name: safeName,
 			};
 			source = encryptedSource(await createEncryptor(vaultKey), file);
 			contentType = "application/octet-stream";
+		} else if (flat) {
+			// A prepared picture is named after what was picked, not after the new bytes (see contentId).
+			const id =
+				file === original ? hash : await contentId(await hashOf(original, original.size > MULTIPART_THRESHOLD_BYTES), renditionOf(settings));
+			// The key carries no name, so the name travels in the link like for encrypted files.
+			ref = { alias: settings.alias, key: buildFlatKey({ prefix: settings.keyPrefix, id, ext: extensionOf(safeName) }), name: safeName };
+			contentType = file.type || mimeOf(ref.key);
 		} else {
 			ref = { alias: settings.alias, key: buildKey({ prefix: settings.keyPrefix, date, hash, fileName: safeName }) };
 			contentType = file.type || mimeOf(ref.key);
@@ -247,4 +260,9 @@ export class Uploader {
 			new Notice(t("notice.placeholderGone"), 8000);
 		}
 	}
+}
+
+/** SHA-256 of a file; large files are hashed in pieces so they never have to fit into memory. */
+async function hashOf(file: Blob, large: boolean): Promise<string> {
+	return large ? sha256HexOfBlob(file) : sha256Hex(await file.arrayBuffer());
 }

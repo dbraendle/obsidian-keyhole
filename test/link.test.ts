@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+	buildFlatKey,
 	buildKey,
 	displayName,
 	formatUrl,
+	isFlatKey,
 	isValidKey,
 	markdownEmbed,
 	normalizePrefix,
@@ -47,6 +49,31 @@ describe("link format", () => {
 		expect(key).toBe("vault/2026/11/0123456789abcdef-photo.jpg");
 		expect(isValidKey(key)).toBe(true);
 		expect(displayName({ alias: "main", key })).toBe("photo.jpg");
+	});
+
+	it("builds flat keys that carry the name in the fragment", () => {
+		const id = "0123456789abcdef".repeat(4);
+		const key = buildFlatKey({ prefix: "/vault//", id, ext: "jpg" });
+		expect(key).toBe(`vault/${id}.jpg`);
+		expect(isValidKey(key)).toBe(true);
+		expect(isFlatKey(key)).toBe(true);
+		const ref = { alias: "main", key, name: "photo.jpg" };
+		expect(formatUrl(ref)).toBe(`keyhole://main/vault/${id}.jpg#photo.jpg`);
+		expect(parseUrl(formatUrl(ref))).toEqual(ref);
+		expect(displayName(ref)).toBe("photo.jpg");
+		// Without a fragment the link still works; the key is the only name there is.
+		expect(parseUrl(`keyhole://main/${key}`)).toEqual({ alias: "main", key });
+		expect(buildFlatKey({ prefix: "", id, ext: "" })).toBe(id);
+	});
+
+	it("only reads a name from the fragment of keys without one", () => {
+		expect(isFlatKey("2026/11/0123456789abcdef-photo.jpg")).toBe(false);
+		expect(isFlatKey(`${"0".repeat(63)}.jpg`)).toBe(false);
+		expect(parseUrl("keyhole://main/2026/11/0123456789abcdef-photo.jpg#other.jpg")).toEqual({
+			alias: "main",
+			key: "2026/11/0123456789abcdef-photo.jpg",
+		});
+		expect(parseUrl(`keyhole://main/${"a".repeat(64)}.jpg#../evil`)).toEqual({ alias: "main", key: `${"a".repeat(64)}.jpg` });
 	});
 
 	it("makes file names safe", () => {
