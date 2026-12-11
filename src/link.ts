@@ -107,6 +107,19 @@ export function keysLinkedIn(text: string): string[] {
 	return [...out];
 }
 
+/**
+ * An encrypted file's name, taken from the alt text of its embed when the URL lost its "#name"
+ * (Obsidian drops the fragment of an embedded image's URL). Keyhole writes the same name into
+ * both. Returns the ref unchanged if it has a name, is not encrypted, or the alt gives none.
+ */
+export function withNameFromAlt(ref: KeyholeRef, alt: string | null): KeyholeRef {
+	if (ref.name || !isEncryptedKey(ref.key)) return ref;
+	// A size suffix ("name|300") is not part of the name.
+	const base = (alt ?? "").split("|")[0]?.trim() ?? "";
+	const name = base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9_]+/, "").slice(0, 200);
+	return NAME_RE.test(name) && extensionOf(name) ? { ...ref, name } : ref;
+}
+
 /** Lower-case extension without the dot, or "" if there is none. */
 export function extensionOf(name: string): string {
 	const base = name.split("/").pop() ?? "";

@@ -9,6 +9,7 @@
 - S3 reads the storage's clock from any answer, so credentials limited to the vault's prefix work too.
 - Secret and key fields (settings and set-up guide) read what is in the field when you press the button: on phones, pasting or autofill did not always register, and Keyhole asked you to paste again. A storage secret field now refuses an encryption key (`keyhole-key-v1:…`) and says where it belongs.
 - Storage errors from S3 and R2 name the reason when it tells what to fix (secret does not match the access key ID, unknown access key ID, device clock off, no such bucket, missing permission).
+- An encrypted picture whose link lost its file name on the way into the page (seen on a Mac) showed as a download card with the storage id as name. Keyhole now takes the name from the embed's alt text, so it shows as a picture again, or says clearly that this device lacks the encryption key.
 - WebDAV listings ask for a few folders at a time and skip folders outside what is asked for.
 
 ## 0.11.6

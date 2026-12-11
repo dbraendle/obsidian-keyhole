@@ -1,5 +1,5 @@
 import { loadPdfJs, setIcon } from "obsidian";
-import { displayName as fileName, parseUrl, typeName, UPLOADING_ALIAS, type KeyholeRef } from "./link";
+import { displayName as fileName, formatUrl, parseUrl, typeName, UPLOADING_ALIAS, withNameFromAlt, type KeyholeRef } from "./link";
 import { kindOf, type MediaKind } from "./mime";
 import type { Resolver } from "./resolver";
 import { t } from "./i18n";
@@ -95,9 +95,14 @@ export class Renderer {
 	}
 
 	processImage(img: HTMLImageElement): void {
-		const src = img.getAttribute("src");
-		const ref = parseUrl(src);
-		if (!ref || !src) return;
+		const raw = img.getAttribute("src");
+		const parsed = parseUrl(raw);
+		if (!parsed || !raw) return;
+		// Obsidian drops the "#name" of an embedded image's URL, and an encrypted file's type and
+		// name live only there; the alt text still carries them. The full URL is kept on the
+		// element, so the menu, the viewer and downloads see the name too.
+		const ref = withNameFromAlt(parsed, img.getAttribute("alt"));
+		const src = ref === parsed ? raw : formatUrl(ref);
 		img.dataset.keyholeSrc = src;
 		img.addClass("keyhole-target");
 

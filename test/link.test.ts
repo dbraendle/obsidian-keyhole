@@ -146,3 +146,16 @@ describe("secret fields", () => {
 		expect(looksLikeVaultKey("wJalrXUtnFEMI/K7MDENG")).toBe(false);
 	});
 });
+
+describe("names of encrypted embeds (Obsidian drops the #name of an image URL)", () => {
+	it("takes the name from the alt text, only for encrypted keys without a name", async () => {
+		const { withNameFromAlt } = await import("../src/link");
+		const key = "notes/2026/12/17da17e806eee2cb759f671b8bbb1ff7.khe";
+		expect(withNameFromAlt({ alias: "main", key }, "Pasted image 20261211212447.jpg").name).toBe("Pasted-image-20261211212447.jpg");
+		expect(withNameFromAlt({ alias: "main", key }, "Foto.png|300").name).toBe("Foto.png");
+		expect(withNameFromAlt({ alias: "main", key, name: "x.pdf" }, "y.jpg").name).toBe("x.pdf");
+		expect(withNameFromAlt({ alias: "main", key }, "").name).toBeUndefined();
+		expect(withNameFromAlt({ alias: "main", key }, "no extension").name).toBeUndefined();
+		expect(withNameFromAlt({ alias: "main", key: "2026/11/0123456789abcdef-a.jpg" }, "b.png").name).toBeUndefined();
+	});
+});
