@@ -3,7 +3,7 @@ import { OverviewModal } from "./overview";
 import { SetupModal, type SetupMode } from "./setup";
 import { applyToolbarMode, ATTACH_COMMAND_ID, isPlacedAfterAttach, restoreAttach, toolbarMode, UPLOAD_COMMAND_ID, type ToolbarMode } from "./toolbar";
 import { FileCache } from "./cache";
-import { parseUrl, type KeyholeRef } from "./link";
+import { displayName, parseUrl, type KeyholeRef } from "./link";
 import { Renderer, messageOf } from "./render";
 import { Resolver } from "./resolver";
 import { DEFAULT_SETTINGS, kindsForScope, type KeyholeSettings } from "./settings";
@@ -21,7 +21,7 @@ import { chooseVaultId, migrateStorageSecret, migrateVaultKey, rememberVaultId, 
 import { setupOffer } from "./setup-rules";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
 import { confirmMoveAll } from "./move-all";
-import { MarkKeeper, MIN_MARK_DAYS } from "./marks";
+import { MarkKeeper, MIN_MARK_DAYS, SweepRunner } from "./marks";
 import { cursorTargetFor, menuTargetFor } from "./embed-target";
 import { placeCursorAfterEmbed } from "./editor-cursor";
 
@@ -63,7 +63,10 @@ export default class KeyholePlugin extends Plugin {
 		},
 		// Showings count well beyond the deletion period, so none is forgotten before its mark is due.
 		() => Math.max(MIN_MARK_DAYS, this.settings.deleteMarkedDays) + SHOWN_EXTRA_DAYS,
+		(key) => new Notice(t("marks.stuck", { name: displayName({ alias: this.settings.alias, key }) }), 15000),
 	);
+	/** Runs the keeper's sweeps, and retries soon when the storage cannot be reached yet. */
+	private readonly sweeps = new SweepRunner((fresh) => this.keeper.sweep(fresh));
 	private backend: StorageBackend | null = null;
 	private cache!: FileCache;
 	private resolver!: Resolver;
@@ -222,15 +225,17 @@ export default class KeyholePlugin extends Plugin {
 			this.reapplyToolbar();
 			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
 			// Files shown offline last time: take their marks back now (one listing, reused when showing).
-			void this.keeper.sweep();
+			void this.sweeps.run(false);
 			// And again whenever the device is back online or back in the foreground (a file shown
 			// offline would otherwise wait for the next listing), and regularly while Obsidian runs.
-			this.registerDomEvent(window, "online", () => void this.keeper.sweep(true));
+			// A sweep that fails (the storage not reachable yet, e.g. a VPN still connecting) is
+			// tried again after 1, 2 and 5 minutes.
+			this.registerDomEvent(window, "online", () => void this.sweeps.run());
 			const doc = activeDocument;
 			this.registerDomEvent(doc, "visibilitychange", () => {
-				if (doc.visibilityState === "visible") void this.keeper.sweep(true);
+				if (doc.visibilityState === "visible") void this.sweeps.run();
 			});
-			this.registerInterval(window.setInterval(() => void this.keeper.sweep(true), SWEEP_INTERVAL_MS));
+			this.registerInterval(window.setInterval(() => void this.sweeps.run(), SWEEP_INTERVAL_MS));
 		});
 
 		this.addCommand({
@@ -353,6 +358,7 @@ export default class KeyholePlugin extends Plugin {
 	}
 
 	onunload(): void {
+		this.sweeps.stop();
 		this.saveShown();
 		this.restoreToolbar();
 		this.hint?.clear();

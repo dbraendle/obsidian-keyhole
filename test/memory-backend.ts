@@ -9,16 +9,27 @@ export class MemoryBackend implements StorageBackend {
 	fail = false;
 	/** Set to give the backend a clock (the real backends read the storage's Date header). */
 	serverTime?: () => Promise<number | null>;
+	/**
+	 * Refuses single calls: return an HTTP status (e.g. 403 for credentials without
+	 * s3:DeleteObject) or "offline" (no answer at all); undefined lets the call through.
+	 */
+	refuse?: (op: "get" | "put" | "list" | "delete", key: string) => number | "offline" | undefined;
+	/** Every call made, as "op key". */
+	readonly calls: string[] = [];
 
-	private check(): void {
+	private check(op?: "get" | "put" | "list" | "delete", key = ""): void {
+		if (op) this.calls.push(`${op} ${key}`);
 		if (this.fail) throw new Error("offline");
+		const refused = op ? this.refuse?.(op, key) : undefined;
+		if (refused === "offline") throw new Error("offline");
+		if (refused !== undefined) throw Object.assign(new Error(`refused (${refused})`), { status: refused });
 	}
 	async put(key: string, data: ArrayBuffer): Promise<void> {
-		this.check();
+		this.check("put", key);
 		this.objects.set(key, { data: data.slice(0), lastModified: this.now });
 	}
 	async get(key: string): Promise<ArrayBuffer> {
-		this.check();
+		this.check("get", key);
 		const o = this.objects.get(key);
 		if (!o) throw Object.assign(new Error("not found"), { status: 404 });
 		return o.data;
@@ -28,13 +39,13 @@ export class MemoryBackend implements StorageBackend {
 	}
 	async test(): Promise<void> {}
 	async list(prefix: string): Promise<StoredObject[]> {
-		this.check();
+		this.check("list", prefix);
 		return [...this.objects]
 			.filter(([key]) => key.startsWith(prefix))
 			.map(([key, o]) => ({ key, size: o.data.byteLength, lastModified: o.lastModified }));
 	}
 	async delete(key: string): Promise<void> {
-		this.check();
+		this.check("delete", key);
 		this.objects.delete(key);
 	}
 	text(key: string): string | undefined {
