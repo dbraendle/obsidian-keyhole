@@ -3,9 +3,11 @@
  *
  * No device can ever know for sure that a file is no longer needed: another device may
  * not have synced for months, and scripts may write notes past Obsidian. So deleting
- * moves the file to `{prefix}trash/{yyyy-mm-dd}/{key}`, and a device that needs a file
- * that is missing brings it back from there on its own. Only emptying the trash deletes
+ * moves the file to `{prefix}trash/{yyyy-mm-dd}/{copy id}/{key}`, and a device that needs a
+ * file that is missing brings it back from there on its own. Only emptying the trash deletes
  * for good, and even then files that a note in this vault still links go back instead.
+ * Emptying is not offered in 0.12 (see docs/CONCEPT.md §8): the user deletes old trash
+ * folders by hand.
  *
  * The day is part of the trash key because WebDAV keeps the old modification time when
  * it moves a file: the age in the trash must not depend on the storage's dates.
@@ -15,7 +17,7 @@
  *
  * Bringing a file back copies it where the storage can only copy (S3, copying through the
  * device) and leaves the trash copy: a delete that arrives late could otherwise remove the
- * copy another device has just put into the trash again. Emptying removes such leftovers.
+ * copy another device has just put into the trash again. Emptying would remove such leftovers.
  */
 import { exists } from "./dedup";
 import { isValidKey, normalizePrefix } from "./link";
