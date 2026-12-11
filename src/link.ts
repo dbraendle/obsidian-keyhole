@@ -119,9 +119,9 @@ export interface KeyParts {
 }
 
 /**
- * Object keys are content-addressed: `{prefix}{yyyy}/{mm}/{hash16}-{name}`.
- * The same file always maps to the same key, so caches never go stale
- * and uploading a file twice stores it once.
+ * Object keys are content-addressed: `{prefix}{yyyy}/{mm}/{hash16}-{name}`, with the
+ * content id of the file as it was picked (see dedup.ts). The same file maps to the same
+ * key within a month; across months the pointers in dedup.ts find it.
  */
 export function buildKey(parts: KeyParts): string {
 	const yyyy = String(parts.date.getUTCFullYear());

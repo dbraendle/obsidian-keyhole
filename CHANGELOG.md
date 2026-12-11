@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Each file is stored only once, also across months, file names and devices: before uploading, Keyhole looks up a small pointer per file (folder `index` in the storage) and links the file that is there already. Files keep their readable names; files uploaded before get a pointer the next time they are uploaded. Can be turned off ("Store each file only once"). If the look-up fails, the file is simply uploaded as before.
+- Clean-up leaves files alone that were linked again within the last 7 days, like new uploads.
+
 ## 0.11.5
 
 - Updates development dependencies (Obsidian API types 1.16.0, ESLint, typescript-eslint, Vitest, Node types) and the CI's setup-node action, and moves two build-time packages past published advisories (cross-spawn 7.1.2, minimatch 11.0.10). None of them is part of the plugin itself; no functional change.

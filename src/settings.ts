@@ -14,6 +14,8 @@ export interface KeyholeSettings {
 	storageType: StorageType;
 	alias: string;
 	keyPrefix: string;
+	/** Link a file that is in the storage already instead of uploading it again (see src/dedup.ts). */
+	dedupUploads: boolean;
 
 	s3Endpoint: string;
 	s3Region: string;
@@ -74,6 +76,7 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	storageType: "s3",
 	alias: "main",
 	keyPrefix: "",
+	dedupUploads: true,
 
 	s3Endpoint: "",
 	s3Region: "auto",

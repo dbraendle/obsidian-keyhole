@@ -9,6 +9,7 @@ import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
+import { recentlyUsedKeys } from "./dedup";
 
 export interface FilesContext {
 	app: App;
@@ -23,6 +24,11 @@ export interface FilesContext {
 
 /** Files uploaded more recently than this are never offered for clean-up: other devices may not have synced the notes that use them yet. */
 export const CLEANUP_GRACE_DAYS = 7;
+
+/** Uploads (and reuses) after this time are within the grace period. */
+export function graceCutoff(now: number): number {
+	return now - CLEANUP_GRACE_DAYS * 24 * 3600 * 1000;
+}
 
 /** Everything you can do with a single Keyhole file: open, copy, download, bring back, delete – plus note- and vault-wide actions. */
 export class FileActions {
@@ -309,11 +315,13 @@ export function findOrphans(
 	now: number,
 	includeRecent: boolean,
 	prefix = "",
+	recentlyUsed: Set<string> = new Set(),
 ): StoredObject[] {
-	const cutoff = now - CLEANUP_GRACE_DAYS * 24 * 3600 * 1000;
+	const cutoff = graceCutoff(now);
 	return objects
 		.filter((o) => o.key !== TEST_KEY && isUploadKey(o.key, prefix) && !referenced.has(o.key))
-		.filter((o) => includeRecent || (o.lastModified > 0 && o.lastModified < cutoff))
+		// Linked again recently (see dedup.ts) counts as new: that note may not have synced yet.
+		.filter((o) => includeRecent || (o.lastModified > 0 && o.lastModified < cutoff && !recentlyUsed.has(o.key)))
 		.sort((a, b) => b.size - a.size);
 }
 
@@ -398,6 +406,7 @@ export class ConfirmModal extends Modal {
 class CleanupModal extends Modal {
 	private objects: StoredObject[] = [];
 	private referenced = new Set<string>();
+	private recentlyUsed = new Set<string>();
 	private includeRecent = false;
 	private readonly selected = new Set<string>();
 
@@ -423,6 +432,7 @@ class CleanupModal extends Modal {
 				this.ctx.backend().list(prefix),
 				this.actions.referencedKeys(),
 			]);
+			this.recentlyUsed = await recentlyUsedKeys(this.ctx.backend(), this.objects, prefix, graceCutoff(Date.now()));
 			this.render();
 		} catch (err) {
 			this.contentEl.empty();
@@ -434,7 +444,7 @@ class CleanupModal extends Modal {
 		const { contentEl } = this;
 		contentEl.empty();
 		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
-		const orphans = findOrphans(this.objects, this.referenced, Date.now(), this.includeRecent, prefix);
+		const orphans = findOrphans(this.objects, this.referenced, Date.now(), this.includeRecent, prefix, this.recentlyUsed);
 		for (const key of [...this.selected]) if (!orphans.some((o) => o.key === key)) this.selected.delete(key);
 
 		contentEl.createEl("p", {
@@ -455,7 +465,7 @@ class CleanupModal extends Modal {
 		);
 
 		if (!orphans.length) {
-			const recent = this.includeRecent ? 0 : findOrphans(this.objects, this.referenced, Date.now(), true, prefix).length;
+			const recent = this.includeRecent ? 0 : findOrphans(this.objects, this.referenced, Date.now(), true, prefix, this.recentlyUsed).length;
 			contentEl.createEl("p", {
 				text: recent ? t("cleanup.onlyRecent", { count: recent, days: CLEANUP_GRACE_DAYS }) : t("cleanup.nothing"),
 			});

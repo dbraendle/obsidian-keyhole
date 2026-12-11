@@ -1,0 +1,183 @@
+import { describe, expect, it } from "vitest";
+import {
+	ContentIndex,
+	contentId,
+	encodePointer,
+	exists,
+	isPointerKey,
+	parsePointer,
+	pointerId,
+	pointerKey,
+	recentlyUsedKeys,
+	renditionOf,
+} from "../src/dedup";
+import { generateVaultKey } from "../src/e2e/format";
+import type { StorageBackend, StoredObject } from "../src/storage/backend";
+
+/** In-memory storage; `fail` makes every call throw, `missingFolder404` mimics WebDAV. */
+class MemoryBackend implements StorageBackend {
+	readonly fingerprint = "memory";
+	readonly objects = new Map<string, { data: ArrayBuffer; lastModified: number }>();
+	fail = false;
+	now = 1_000_000;
+
+	private check(): void {
+		if (this.fail) throw new Error("offline");
+	}
+	async put(key: string, data: ArrayBuffer): Promise<void> {
+		this.check();
+		this.objects.set(key, { data: data.slice(0), lastModified: this.now });
+	}
+	async get(key: string): Promise<ArrayBuffer> {
+		this.check();
+		const o = this.objects.get(key);
+		if (!o) throw Object.assign(new Error("not found"), { status: 404 });
+		return o.data;
+	}
+	async streamUrl(): Promise<string | null> {
+		return null;
+	}
+	async test(): Promise<void> {}
+	async list(prefix: string): Promise<StoredObject[]> {
+		this.check();
+		return [...this.objects]
+			.filter(([key]) => key.startsWith(prefix))
+			.map(([key, o]) => ({ key, size: o.data.byteLength, lastModified: o.lastModified }));
+	}
+	async delete(key: string): Promise<void> {
+		this.check();
+		this.objects.delete(key);
+	}
+}
+
+const ORIGINAL = "ab".repeat(32);
+const settings = { optimizeImages: true, imageMaxEdge: 2560, imageQuality: 85, imageMetadata: "strip" as const };
+
+describe("content ids", () => {
+	it("use the file's own hash when it went up unchanged", async () => {
+		expect(await contentId(ORIGINAL, null)).toBe(ORIGINAL);
+	});
+
+	it("give the same prepared picture the same id, and different preparations different ids", async () => {
+		const id = await contentId(ORIGINAL, renditionOf(settings));
+		expect(id).toMatch(/^[0-9a-f]{64}$/);
+		expect(id).not.toBe(ORIGINAL);
+		expect(await contentId(ORIGINAL, renditionOf({ ...settings }))).toBe(id);
+		expect(await contentId(ORIGINAL, renditionOf({ ...settings, imageMetadata: "keep" }))).not.toBe(id);
+		expect(await contentId(ORIGINAL, renditionOf({ ...settings, imageQuality: 80 }))).not.toBe(id);
+		expect(await contentId(ORIGINAL, renditionOf({ ...settings, optimizeImages: false }))).not.toBe(id);
+	});
+
+	it("ignore size and quality when pictures are not shrunk", () => {
+		const off = { ...settings, optimizeImages: false };
+		expect(renditionOf({ ...off, imageMaxEdge: 1000, imageQuality: 50 })).toBe(renditionOf(off));
+	});
+});
+
+describe("pointers", () => {
+	it("are named after the content, keyed when encrypted", async () => {
+		const key = generateVaultKey();
+		expect(await pointerId(ORIGINAL, null)).toBe(ORIGINAL);
+		const keyed = await pointerId(ORIGINAL, key);
+		expect(keyed).toMatch(/^[0-9a-f]{32}$/);
+		expect(await pointerId(ORIGINAL, generateVaultKey())).not.toBe(keyed);
+		expect(pointerKey("/vault//", ORIGINAL)).toBe(`vault/index/${ORIGINAL}`);
+	});
+
+	it("are told apart from uploads and other files", () => {
+		expect(isPointerKey(`index/${ORIGINAL}`, "")).toBe(true);
+		expect(isPointerKey(`vault/index/${"0".repeat(32)}`, "vault/")).toBe(true);
+		expect(isPointerKey(`other/index/${ORIGINAL}`, "")).toBe(false);
+		expect(isPointerKey(`index/${"0".repeat(40)}`, "")).toBe(false);
+		expect(isPointerKey("2026/11/0123456789abcdef-photo.jpg", "")).toBe(false);
+	});
+
+	it("round-trip and reject anything else", () => {
+		expect(parsePointer(encodePointer("2026/11/0123456789abcdef-photo.jpg"))).toEqual({ target: "2026/11/0123456789abcdef-photo.jpg", mac: "" });
+		expect(parsePointer("keyhole-index-v2\n2026/11/a.jpg\n\n")).toBeNull();
+		expect(parsePointer("keyhole-index-v1\n../etc/passwd\n\n")).toBeNull();
+		expect(parsePointer("")).toBeNull();
+	});
+});
+
+describe("exists", () => {
+	it("needs the exact key and treats a missing folder as missing", async () => {
+		const backend = new MemoryBackend();
+		await backend.put("2026/11/0123456789abcdef-photo.jpg", new ArrayBuffer(1));
+		expect(await exists(backend, "2026/11/0123456789abcdef-photo.jpg")).toBe(true);
+		expect(await exists(backend, "2026/11/0123456789abcdef-photo")).toBe(false);
+		backend.list = async () => {
+			throw Object.assign(new Error("not found"), { status: 404 });
+		};
+		expect(await exists(backend, "2027/01/x.jpg")).toBe(false);
+	});
+});
+
+describe("ContentIndex", () => {
+	const target = "2026/11/abababababababab-photo.jpg";
+
+	it("finds a stored file and forgets pointers that lead nowhere", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "");
+		expect(await index.find(ORIGINAL, null)).toBeNull();
+		await backend.put(target, new ArrayBuffer(3));
+		await index.remember(ORIGINAL, target, null);
+		expect(await index.find(ORIGINAL, null)).toBe(target);
+		// The file was deleted (clean-up, by hand): upload again rather than link nothing.
+		await backend.delete(target);
+		expect(await index.find(ORIGINAL, null)).toBeNull();
+	});
+
+	it("never throws when the storage fails", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "");
+		backend.fail = true;
+		await expect(index.remember(ORIGINAL, target, null)).resolves.toBeUndefined();
+		await expect(index.find(ORIGINAL, null)).resolves.toBeNull();
+	});
+
+	it("only follows encrypted pointers that carry a valid MAC", async () => {
+		const key = generateVaultKey();
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "vault/");
+		const id = await pointerId(ORIGINAL, key);
+		const mine = "vault/2026/11/0123456789abcdef0123456789abcdef.khe";
+		const other = "vault/2026/11/fedcba9876543210fedcba9876543210.khe";
+		await backend.put(mine, new ArrayBuffer(3));
+		await backend.put(other, new ArrayBuffer(3));
+		await index.remember(id, mine, key);
+		expect(await index.find(id, key)).toBe(mine);
+		// The storage points the pointer at another of the vault's files: refused.
+		const forged = new TextEncoder().encode(
+			new TextDecoder().decode(await backend.get(pointerKey("vault/", id))).replace(mine, other),
+		);
+		await backend.put(pointerKey("vault/", id), forged.buffer);
+		expect(await index.find(id, key)).toBeNull();
+		// Another vault key cannot use the pointer either.
+		await index.remember(id, mine, key);
+		expect(await index.find(id, generateVaultKey())).toBeNull();
+	});
+
+	it("does not mix plain and encrypted files", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "");
+		const encrypted = "2026/11/0123456789abcdef0123456789abcdef.khe";
+		await backend.put(encrypted, new ArrayBuffer(3));
+		await index.remember(ORIGINAL, encrypted, null);
+		expect(await index.find(ORIGINAL, null)).toBeNull();
+	});
+});
+
+describe("recentlyUsedKeys", () => {
+	it("returns the files whose pointer was rewritten after the cutoff", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "");
+		backend.now = 100;
+		await index.remember("1".repeat(64), "2026/01/1111111111111111-old.jpg", null);
+		backend.now = 500;
+		await index.remember("2".repeat(64), "2026/02/2222222222222222-reused.jpg", null);
+		await backend.put("2026/02/2222222222222222-reused.jpg", new ArrayBuffer(1));
+		const used = await recentlyUsedKeys(backend, await backend.list(""), "", 300);
+		expect([...used]).toEqual(["2026/02/2222222222222222-reused.jpg"]);
+	});
+});

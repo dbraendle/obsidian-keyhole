@@ -209,6 +209,9 @@ export const de: Record<TextKey, string> = {
 		"Verschiebst du die lokalen Anhänge einer Notiz zu Keyhole, kommen die lokalen Dateien in den Papierkorb (wie unter „Dateien & Links“ eingestellt). Dateien, die andere Notizen noch nutzen, bleiben immer erhalten.",
 	"settings.prefix": "Ordner im Speicher",
 	"settings.prefix.desc": "Optional. Keyhole legt alle Uploads bei deinem Speicheranbieter in diesen Ordner. So bleiben sie getrennt von anderem im selben Speicher, zum Beispiel von einem zweiten Vault. Eine Änderung gilt nur für neue Uploads; bisherige Links funktionieren weiter.",
+	"settings.dedup": "Jede Datei nur einmal speichern",
+	"settings.dedup.desc":
+		"Vor dem Hochladen fragt Keyhole den Speicher, ob dieselbe Datei schon dort liegt (aus einem anderen Monat, unter anderem Namen oder von einem anderen Gerät), und verlinkt dann diese. Dafür legt es pro Datei einen kleinen Zeiger im Ordner \"index\" ab. Die Dateien behalten ihre lesbaren Namen. Klappt die Abfrage nicht, wird die Datei einfach hochgeladen.",
 	"settings.alias": "Speichername in Links",
 	"settings.alias.desc":
 		"Aktuell: {alias}. Jeder Link, den Keyhole schreibt, beginnt mit diesem Wort (keyhole://{alias}/…). Es steht für den oben eingerichteten Speicher, damit in Notizen nie die Adresse des Speichers steht. Du musst es nicht ändern. Änderst du es doch, funktionieren die bisherigen Links nicht mehr.",

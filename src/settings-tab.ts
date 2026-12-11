@@ -197,6 +197,11 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						control: { type: "text", key: "keyPrefix", placeholder: "my-vault/" },
 					},
 					{
+						name: t("settings.dedup"),
+						desc: t("settings.dedup.desc"),
+						control: { type: "toggle", key: "dedupUploads" },
+					},
+					{
 						name: t("settings.alias"),
 						render: (setting) => this.renderAlias(setting),
 					},

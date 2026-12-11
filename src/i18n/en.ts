@@ -218,6 +218,9 @@ export const en = {
 		"When you move a note's local attachments to Keyhole, the local files go to the trash (as set in Obsidian's Files & links settings). Files that other notes still use are always kept.",
 	"settings.prefix": "Key prefix",
 	"settings.prefix.desc": "Optional. Keyhole puts all uploads into this folder at your storage provider, which keeps them apart from other things in the same storage, for example another vault. Changing it only affects new uploads; existing links keep working.",
+	"settings.dedup": "Store each file only once",
+	"settings.dedup.desc":
+		"Before uploading, Keyhole asks the storage whether the same file is already there (uploaded in another month, under another name or from another device) and links that one instead. For this it keeps a small pointer per file in the folder \"index\". Files keep their readable names. If the look-up fails, the file is simply uploaded.",
 	"settings.alias": "Storage name in links",
 	"settings.alias.desc":
 		"Currently: {alias}. Every link Keyhole writes starts with this word (keyhole://{alias}/…). It stands for the storage configured above, so that notes never contain the storage address. You do not need to change it. If you do, the existing links stop working.",

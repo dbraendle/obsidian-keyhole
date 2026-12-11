@@ -12,6 +12,7 @@ import type { KeyholeSettings } from "./settings";
 import type { StorageBackend } from "./storage/backend";
 import { messageOf } from "./render";
 import { prepareImage } from "./image";
+import { contentId, ContentIndex, pointerId, renditionOf } from "./dedup";
 import { t } from "./i18n";
 
 export interface UploadContext {
@@ -32,7 +33,11 @@ export interface StoredFile {
 }
 
 export class Uploader {
-	constructor(private readonly ctx: UploadContext) {}
+	private readonly index: ContentIndex;
+
+	constructor(private readonly ctx: UploadContext) {
+		this.index = new ContentIndex(ctx.backend, () => ctx.settings().keyPrefix);
+	}
 
 	handlePaste(evt: ClipboardEvent, editor: Editor, info: MarkdownView | MarkdownFileInfo): void {
 		if (evt.defaultPrevented || !evt.clipboardData) return;
@@ -143,8 +148,26 @@ export class Uploader {
 		// Large files go up in parts where the storage can do that, so they never
 		// have to fit into memory as a whole (phones run out of it).
 		const large = file.size > MULTIPART_THRESHOLD_BYTES && backend.putLarge !== undefined;
-		const hash = large ? await sha256HexOfBlob(file) : await sha256Hex(await file.arrayBuffer());
+		const hash = await hashOf(file, large);
 		const date = new Date();
+		// Named after the file as it was picked (plus how it was prepared), see contentId.
+		const prepared = file !== original;
+		const id = await contentId(
+			prepared ? await hashOf(original, original.size > MULTIPART_THRESHOLD_BYTES) : hash,
+			prepared ? renditionOf(settings) : null,
+		);
+
+		const pointer = settings.dedupUploads ? await pointerId(id, vaultKey) : null;
+		if (pointer) {
+			const existing = await this.index.find(pointer, vaultKey);
+			if (existing) {
+				const ref: KeyholeRef = vaultKey ? { alias: settings.alias, key: existing, name: safeName } : { alias: settings.alias, key: existing };
+				// Rewriting the pointer marks the file as used again, so clean-up leaves it alone for a while.
+				await this.index.remember(pointer, existing, vaultKey);
+				await this.ctx.resolver.prime(ref, file);
+				return { ref, name, bytes: file.size, originalBytes: original.size };
+			}
+		}
 
 		let ref: KeyholeRef;
 		let source = blobSource(file);
@@ -159,7 +182,7 @@ export class Uploader {
 			source = encryptedSource(await createEncryptor(vaultKey), file);
 			contentType = "application/octet-stream";
 		} else {
-			ref = { alias: settings.alias, key: buildKey({ prefix: settings.keyPrefix, date, hash, fileName: safeName }) };
+			ref = { alias: settings.alias, key: buildKey({ prefix: settings.keyPrefix, date, hash: id, fileName: safeName }) };
 			contentType = file.type || mimeOf(ref.key);
 		}
 
@@ -171,6 +194,7 @@ export class Uploader {
 			await backend.put(ref.key, stored, contentType);
 			await this.ctx.resolver.prime(ref, file, stored);
 		}
+		if (pointer) await this.index.remember(pointer, ref.key, vaultKey);
 		return { ref, name, bytes: file.size, originalBytes: original.size };
 	}
 
@@ -247,4 +271,9 @@ export class Uploader {
 			new Notice(t("notice.placeholderGone"), 8000);
 		}
 	}
+}
+
+/** SHA-256 of a file; large files are hashed in pieces so they never have to fit into memory. */
+async function hashOf(file: Blob, large: boolean): Promise<string> {
+	return large ? sha256HexOfBlob(file) : sha256Hex(await file.arrayBuffer());
 }
