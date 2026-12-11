@@ -76,6 +76,7 @@ export default class KeyholePlugin extends Plugin {
 			backend: () => this.getBackend(),
 			resolver: this.resolver,
 			encryptionKey: () => this.keyForUploads(),
+			recover: (key) => this.healer.restore(key),
 		});
 
 		const migrator = new Migrator({ app: this.app, settings: () => this.settings, uploader });

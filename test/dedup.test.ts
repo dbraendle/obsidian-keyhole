@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	ContentIndex,
 	contentId,
+	dropPointers,
 	encodePointer,
 	exists,
 	isPointerKey,
@@ -12,43 +13,7 @@ import {
 	renditionOf,
 } from "../src/dedup";
 import { generateVaultKey } from "../src/e2e/format";
-import type { StorageBackend, StoredObject } from "../src/storage/backend";
-
-/** In-memory storage; `fail` makes every call throw, `missingFolder404` mimics WebDAV. */
-class MemoryBackend implements StorageBackend {
-	readonly fingerprint = "memory";
-	readonly objects = new Map<string, { data: ArrayBuffer; lastModified: number }>();
-	fail = false;
-	now = 1_000_000;
-
-	private check(): void {
-		if (this.fail) throw new Error("offline");
-	}
-	async put(key: string, data: ArrayBuffer): Promise<void> {
-		this.check();
-		this.objects.set(key, { data: data.slice(0), lastModified: this.now });
-	}
-	async get(key: string): Promise<ArrayBuffer> {
-		this.check();
-		const o = this.objects.get(key);
-		if (!o) throw Object.assign(new Error("not found"), { status: 404 });
-		return o.data;
-	}
-	async streamUrl(): Promise<string | null> {
-		return null;
-	}
-	async test(): Promise<void> {}
-	async list(prefix: string): Promise<StoredObject[]> {
-		this.check();
-		return [...this.objects]
-			.filter(([key]) => key.startsWith(prefix))
-			.map(([key, o]) => ({ key, size: o.data.byteLength, lastModified: o.lastModified }));
-	}
-	async delete(key: string): Promise<void> {
-		this.check();
-		this.objects.delete(key);
-	}
-}
+import { MemoryBackend } from "./memory-backend";
 
 const ORIGINAL = "ab".repeat(32);
 const settings = { optimizeImages: true, imageMaxEdge: 2560, imageQuality: 85, imageMetadata: "strip" as const };
@@ -199,5 +164,36 @@ describe("recentlyUsedKeys", () => {
 		const objects = await backend.list("");
 		backend.fail = true;
 		await expect(recentlyUsedKeys(backend, objects, "", 0)).rejects.toThrow();
+	});
+});
+
+describe("together with the trash", () => {
+	const target = "2026/11/abababababababab-photo.jpg";
+
+	it("brings a file back from the trash instead of uploading it again", async () => {
+		const backend = new MemoryBackend();
+		const recovered: string[] = [];
+		const index = new ContentIndex(() => backend, () => "", async (key) => {
+			recovered.push(key);
+			await backend.put(key, new ArrayBuffer(3));
+			return true;
+		});
+		await index.remember(ORIGINAL, target, null);
+		expect(await index.find(ORIGINAL, null)).toBe(target);
+		expect(recovered).toEqual([target]);
+	});
+
+	it("drops the plain pointers of a removed file, and only those", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "vault/");
+		const key = `vault/${target}`;
+		const sameStart = `${ORIGINAL.slice(0, 16)}${"0".repeat(48)}`;
+		await index.remember(ORIGINAL, key, null);
+		await index.remember(sameStart, "vault/2026/12/abababababababab-other.jpg", null);
+		await dropPointers(backend, key, ["vault/"]);
+		expect(backend.objects.has(pointerKey("vault/", ORIGINAL))).toBe(false);
+		expect(backend.objects.has(pointerKey("vault/", sameStart))).toBe(true);
+		// Encrypted keys have no plain pointers; nothing is touched.
+		await expect(dropPointers(backend, "vault/2026/11/0123456789abcdef0123456789abcdef.khe", ["vault/"])).resolves.toBeUndefined();
 	});
 });

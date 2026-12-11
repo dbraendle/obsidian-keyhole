@@ -4,7 +4,6 @@ import type { SendRequest } from "../src/storage/multipart";
 import { listTrash, moveToTrash, parseTrashKey, planTrash, relocate, trashEntries, trashKey, trashPrefixFor, TrashHealer, type TrashEntry } from "../src/trash";
 import { bytes, MemoryBackend } from "./memory-backend";
 
-const DAY = 24 * 3600 * 1000;
 const NOW = Date.parse("2026-12-11T15:00:00Z");
 const KEY = "2026/11/0123456789abcdef-photo.jpg";
 

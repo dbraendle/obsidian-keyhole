@@ -9,7 +9,7 @@ import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
-import { recentlyUsedKeys } from "./dedup";
+import { dropPointers, recentlyUsedKeys } from "./dedup";
 import { listTrash, moveToTrash, planTrash, relocate, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
 
 export interface FilesContext {
@@ -202,8 +202,13 @@ export class FileActions {
 	/** Moves a file to the trash, or deletes it right away if the trash is turned off. */
 	async removeFromStorage(key: string): Promise<void> {
 		const settings = this.ctx.settings();
-		if (settings.trashEnabled) await moveToTrash(this.ctx.backend(), key, normalizePrefix(settings.keyPrefix));
-		else await this.ctx.backend().delete(key);
+		if (settings.trashEnabled) {
+			// The pointer stays while the file is in the trash: a new upload of it brings it back.
+			await moveToTrash(this.ctx.backend(), key, normalizePrefix(settings.keyPrefix));
+		} else {
+			await this.ctx.backend().delete(key);
+			await dropPointers(this.ctx.backend(), key, [settings.keyPrefix]);
+		}
 		this.ctx.healer.forget();
 	}
 
@@ -239,6 +244,8 @@ export class FileActions {
 		for (const e of plan.remove) {
 			try {
 				await backend.delete(e.key);
+				// Gone for good (not just a leftover of a file that is back): its pointer goes too.
+				if (!inPlace.has(e.original)) await dropPointers(backend, e.original, [prefix]);
 				removed++;
 			} catch (err) {
 				failed.push(`${e.original} (${messageOf(err)})`);
@@ -641,7 +648,6 @@ class CleanupModal extends Modal {
 			const notice = new Notice(t(trash ? "cleanup.trashing" : "cleanup.deleting", { count: keys.length }), 0);
 			let deleted = 0;
 			const failed: string[] = [];
-			const failedKeys = new Set<string>();
 			for (const key of keys) {
 				try {
 					await this.actions.removeFromStorage(key);
@@ -649,14 +655,13 @@ class CleanupModal extends Modal {
 					deleted++;
 				} catch (err) {
 					failed.push(`${key} (${messageOf(err)})`);
-					failedKeys.add(key);
 				}
 			}
 			notice.setMessage(t(trash ? "cleanup.trashed" : "cleanup.done", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
 			window.setTimeout(() => notice.hide(), 8000);
-			this.objects = this.objects.filter((o) => !keys.includes(o.key) || failedKeys.has(o.key));
 			this.selected.clear();
-			this.render();
+			// List again: the trash line and the counts change with what was moved.
+			await this.load();
 		}, true).open();
 	}
 

@@ -83,6 +83,8 @@ export class ContentIndex {
 	constructor(
 		private readonly backend: () => StorageBackend,
 		private readonly prefix: () => string,
+		/** Brings a missing file back (from the trash). Resolves to false if it cannot. */
+		private readonly recover: (key: string) => Promise<boolean> = () => Promise.resolve(false),
 	) {}
 
 	/** Key of a stored file with this content, or null. Never throws: a failed look-up means "upload it". */
@@ -95,7 +97,9 @@ export class ContentIndex {
 			// Plain and encrypted pointers have different names, but never trust that alone.
 			if (isEncryptedKey(pointer.target) !== Boolean(vaultKey)) return null;
 			if (vaultKey && pointer.mac !== (await indexMac(vaultKey, id, pointer.target))) return null;
-			return (await exists(backend, pointer.target)) ? pointer.target : null;
+			if (await exists(backend, pointer.target)) return pointer.target;
+			// The file is in the trash: bring it back rather than uploading it again.
+			return (await this.recover(pointer.target)) ? pointer.target : null;
 		} catch {
 			return null;
 		}
@@ -114,6 +118,32 @@ export class ContentIndex {
 			return true;
 		} catch {
 			return false;
+		}
+	}
+}
+
+const PLAIN_TAIL_RE = /^(.*?)\d{4}\/\d{2}\/([0-9a-f]{16})-[A-Za-z0-9._-]+$/;
+
+/**
+ * Removes the plain pointers that lead to `key`, once the file is deleted for good.
+ * A plain pointer carries the content's hash and the file's name; it must not outlive the
+ * file (for example after "Encrypt existing files" and clean-up). Plain keys carry the first
+ * 16 hex of the content id, which is the start of the pointer's name, so only a few pointers
+ * are read. Encrypted pointers have keyed names and reveal nothing; they are left alone and
+ * correct themselves on the next look-up. Best effort: never throws.
+ */
+export async function dropPointers(backend: StorageBackend, key: string, prefixes: string[]): Promise<void> {
+	const m = PLAIN_TAIL_RE.exec(key);
+	if (!m?.[2]) return;
+	for (const prefix of new Set([m[1] ?? "", ...prefixes.map(normalizePrefix)])) {
+		try {
+			for (const o of await backend.list(`${prefix}${INDEX_FOLDER}${m[2]}`)) {
+				if (!isPointerKey(o.key, prefix)) continue;
+				const pointer = parsePointer(new TextDecoder().decode(await backend.get(o.key)));
+				if (pointer?.target === key) await backend.delete(o.key);
+			}
+		} catch {
+			// The pointer stays; it is ignored once its file is gone.
 		}
 	}
 }

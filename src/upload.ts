@@ -22,6 +22,8 @@ export interface UploadContext {
 	resolver: Resolver;
 	/** The key to encrypt new uploads with, or null if encryption is off. Rejects if it is on but this device has no key, or not the vault's key. */
 	encryptionKey: () => Promise<Uint8Array<ArrayBuffer> | null>;
+	/** Brings a missing file back from the trash, so a known file is linked instead of uploaded again. */
+	recover?: (key: string) => Promise<boolean>;
 }
 
 export interface StoredFile {
@@ -36,7 +38,7 @@ export class Uploader {
 	private readonly index: ContentIndex;
 
 	constructor(private readonly ctx: UploadContext) {
-		this.index = new ContentIndex(ctx.backend, () => ctx.settings().keyPrefix);
+		this.index = new ContentIndex(ctx.backend, () => ctx.settings().keyPrefix, ctx.recover);
 	}
 
 	handlePaste(evt: ClipboardEvent, editor: Editor, info: MarkdownView | MarkdownFileInfo): void {
