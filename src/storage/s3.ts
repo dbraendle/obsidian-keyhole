@@ -1,5 +1,5 @@
 import { sha256Hex } from "../crypto";
-import { encodeKeyPath, http, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
+import { dateHeader, encodeKeyPath, http, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseS3List } from "./listing";
 import { multipartUpload } from "./multipart";
 import { copyObject } from "./s3-copy";
@@ -130,15 +130,22 @@ export class S3Backend implements StorageBackend {
 		} catch (err) {
 			const status = err instanceof StorageError ? err.status : undefined;
 			if (status === 412) throw conflict();
-			if (status === 501) {
-				// A storage that rejects the condition instead of ignoring it.
-				await copyObject(send, this.creds, this.config.bucket.trim(), from, this.objectUrl(to));
-				return true;
-			}
+			// A storage that rejects the condition (501) is not retried without it: that could
+			// replace a target created in the meantime. Copy through the device instead.
+			if (status === 501) return false;
 			if (err instanceof StorageError) throw err;
 			throw new StorageError(`${what}: ${err instanceof Error ? err.message : t("error.unknown")}`);
 		}
 		return true;
+	}
+
+	async serverTime(): Promise<number | null> {
+		const url = this.bucketUrl();
+		url.searchParams.set("list-type", "2");
+		url.searchParams.set("max-keys", "1");
+		url.searchParams.set("prefix", "keyhole-time-");
+		const headers = await signHeaders(this.creds, { method: "GET", url, headers: {}, payloadHash: await sha256Hex("") });
+		return dateHeader((await http({ url: url.toString(), method: "GET", headers }, t("storage.listFailed"))).headers);
 	}
 
 	async delete(key: string): Promise<void> {

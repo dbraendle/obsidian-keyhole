@@ -1,6 +1,6 @@
 import { Menu, Modal, Notice, Setting, TFile, type App } from "obsidian";
 import { t } from "./i18n";
-import { displayName, keysLinkedIn, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
+import { displayName, encryptedId, keysLinkedIn, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
 import { findUrls, formatBytes, rewriteUrls } from "./migrate-rules";
 import { mimeOf } from "./mime";
 import type { Uploader } from "./upload";
@@ -9,7 +9,9 @@ import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
-import { danglingPointers, dropPointers, exists, recentlyUsedKeys } from "./dedup";
+import { danglingPointers, dropPointers, exists, recentlyUsedKeys, tagOf } from "./dedup";
+import { sha256Hex } from "./crypto";
+import { decrypt, objectId } from "./e2e/format";
 import { listTrash, moveToTrash, planTrash, relocate, TooLargeToCopyError, trashEntries, trashPrefixFor, type TrashEntry, type TrashHealer } from "./trash";
 
 export interface FilesContext {
@@ -24,6 +26,8 @@ export interface FilesContext {
 	/** Brings missing files back from the trash; told to forget its caches when the trash changes. */
 	healer: TrashHealer;
 	saveSettings: () => Promise<void>;
+	/** The vault's encryption key for reading; rejects if this device has none. */
+	readKey: () => Promise<Uint8Array<ArrayBuffer>>;
 	/** Copying a file through this device is refused above this size (phones). */
 	maxDeviceCopyBytes: () => number;
 }
@@ -37,7 +41,13 @@ export function graceCutoff(now: number): number {
 }
 
 /** Files whose text may hold Keyhole links: clean-up and emptying the trash look into all of them. */
-const LINKING_EXTENSIONS = new Set(["md", "canvas", "txt", "excalidraw", "html", "htm", "json", "base", "csv", "tsv"]);
+const LINKING_EXTENSIONS = new Set([
+	"md", "markdown", "mdx", "canvas", "txt", "excalidraw", "html", "htm", "xml", "svg",
+	"json", "yaml", "yml", "toml", "base", "csv", "tsv", "org", "rst", "adoc", "tex",
+]);
+
+/** Leftovers are only verified (and removed) up to this size; larger ones are kept. */
+const VERIFY_MAX_BYTES = 50 * 1024 * 1024;
 
 /** Everything you can do with a single Keyhole file: open, copy, download, bring back, delete – plus note- and vault-wide actions. */
 export class FileActions {
@@ -186,7 +196,8 @@ export class FileActions {
 				: "");
 		new ConfirmModal(this.ctx.app, t(trash ? "files.delete.trashTitle" : "files.delete.title"), text, t(trash ? "cleanup.confirm.trash" : "files.delete.confirm"), async () => {
 			try {
-				await this.removeFromStorage(ref.key);
+				const leftovers = await this.removeFromStorage(ref.key);
+				if (leftovers.length) new Notice(t("files.pointerLeft", { list: leftovers.join(", ") }), 10000);
 				await this.ctx.resolver.invalidate(ref);
 				await this.ctx.app.vault.process(note, (current) => {
 					let out = current;
@@ -203,27 +214,35 @@ export class FileActions {
 	}
 
 	/** Moves a file to the trash, or deletes it right away if the trash is turned off. */
-	async removeFromStorage(key: string): Promise<void> {
+	async removeFromStorage(key: string): Promise<string[]> {
 		const settings = this.ctx.settings();
 		const backend = this.ctx.backend();
+		const leftovers: string[] = [];
 		try {
 			if (settings.trashEnabled) {
+				// The day comes from the storage's clock if it tells it: a device with a clock far
+				// behind must not file a fresh entry under a day long past.
+				const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
 				// The pointer stays while the file is in the trash: a new upload of it brings it back.
-				await moveToTrash(backend, key, normalizePrefix(settings.keyPrefix), Date.now(), this.ctx.maxDeviceCopyBytes());
+				await moveToTrash(backend, key, normalizePrefix(settings.keyPrefix), now, this.ctx.maxDeviceCopyBytes());
 				await this.rememberTrashPrefix(key);
 			} else {
 				await backend.delete(key);
-				await dropPointers(backend, key, [settings.keyPrefix, trashPrefixFor(key, settings.keyPrefix)]);
+				leftovers.push(...(await dropPointers(backend, key, [settings.keyPrefix, trashPrefixFor(key, settings.keyPrefix)])));
 			}
 		} catch (err) {
 			// Already gone (another device removed it, or the answer to an earlier try was lost): done.
 			// Servers report that differently (404, rclone 403), so ask whether it is still there.
 			if (await exists(backend, key).catch(() => true)) {
-				throw err instanceof TooLargeToCopyError ? new Error(t("trash.tooLarge", { size: formatBytes(err.bytes) }), { cause: err }) : err;
+				if (err instanceof TooLargeToCopyError) {
+					throw new Error(t("trash.tooLarge", { size: Number.isFinite(err.bytes) ? formatBytes(err.bytes) : "?" }), { cause: err });
+				}
+				throw err;
 			}
 		} finally {
 			this.ctx.healer.forget();
 		}
+		return leftovers;
 	}
 
 	/** Remembers trash folders under other prefixes than the current one, so emptying finds them. */
@@ -287,7 +306,19 @@ export class FileActions {
 			for (const e of plan.remove) {
 				// An older copy of a file whose newest copy did not come back stays.
 				if (notBack.has(e.original)) continue;
-				if (latest.has(e.original) && !inPlace.has(e.original)) continue;
+				// Whenever the decision rests on the file being in place (a leftover) or on nobody
+				// linking it, ask the storage again right now: another device may have moved the
+				// file into this very copy meanwhile, making it the last one.
+				if (inPlace.has(e.original) || latest.has(e.original)) {
+					const there = await exists(backend, e.original).catch(() => false);
+					if (!there) continue;
+					// The file is in place. This copy goes only if that file is provably intact
+					// (its content matches its name); otherwise this copy may be the good one.
+					if (!(await this.intact(e.original))) {
+						failed.push(`${e.original} (${t("trash.conflict")})`);
+						continue;
+					}
+				}
 				try {
 					await backend.delete(e.key);
 					removed++;
@@ -297,18 +328,49 @@ export class FileActions {
 				}
 			}
 
+			// Files gone for good (no copy left in the trash, none in place): their pointers go.
+			const keptCopies = new Set(entries.filter((e) => !gone.has(e.key)).map((e) => e.original));
+			for (const original of new Set(entries.filter((e) => gone.has(e.key)).map((e) => e.original))) {
+				if (keptCopies.has(original) || (await exists(backend, original).catch(() => true))) continue;
+				for (const key of await dropPointers(backend, original, [prefix])) failed.push(`${key} (${t("trash.pointerLeft")})`);
+			}
+
 			// Pointers whose file no longer exists anywhere (in place or in the trash) go too.
 			const left = objects.filter((o) => !gone.has(o.key));
 			for (const key of danglingPointers(left, prefix, [])) {
 				try {
 					await backend.delete(key);
-				} catch {
-					failed.push(`${key} (${t("trash.pointerLeft")})`);
+				} catch (err) {
+					// 404: removed a moment ago (above, or by another device). Only other errors count.
+					if ((err as { status?: number }).status !== 404) failed.push(`${key} (${t("trash.pointerLeft")})`);
 				}
 			}
 		}
 		this.ctx.healer.forget();
 		return { removed, restored, failed };
+	}
+
+	/**
+	 * Whether the stored file at `key` is provably the file its name stands for: the hash of
+	 * its bytes (plain) or the keyed hash of its decrypted content (encrypted) matches the id
+	 * in the key. Larger files and encrypted files without the key on this device count as
+	 * not provable, so a copy of them in the trash is kept.
+	 */
+	private async intact(key: string): Promise<boolean> {
+		const tag = tagOf(key);
+		if (!tag) return false;
+		const backend = this.ctx.backend();
+		const size = (await backend.list(key).catch(() => [])).find((o) => o.key === key)?.size;
+		if (size === undefined || size > VERIFY_MAX_BYTES) return false;
+		try {
+			const data = await backend.get(key);
+			if (!isEncryptedKey(key)) return (await sha256Hex(data)).startsWith(tag);
+			const vaultKey = await this.ctx.readKey();
+			const id = encryptedId(key);
+			return id !== null && (await objectId(vaultKey, await sha256Hex(await decrypt(vaultKey, data)))) === id;
+		} catch {
+			return false;
+		}
 	}
 
 	private async listOrNothing(prefix: string): Promise<StoredObject[]> {
@@ -667,6 +729,18 @@ class CleanupModal extends Modal {
 
 	private deleteButton: HTMLButtonElement | null = null;
 
+	/** Whether a pointer leading to `key` was rewritten within the grace period (a fresh reuse). */
+	private async linkedAgainRecently(key: string, prefix: string): Promise<boolean> {
+		const tag = tagOf(key);
+		if (!tag) return false;
+		const backend = this.ctx.backend();
+		const cutoff = graceCutoff(Date.now());
+		const pointers = (await backend.list(`${prefix}index/`).catch(() => [])).filter(
+			(o) => o.key.endsWith(`-${tag}`) && (o.lastModified === 0 || o.lastModified >= cutoff),
+		);
+		return (await recentlyUsedKeys(backend, pointers, prefix, cutoff)).has(key);
+	}
+
 	/** One line about the trash, with a way to empty it. */
 	private renderTrash(contentEl: HTMLElement): void {
 		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
@@ -716,7 +790,10 @@ class CleanupModal extends Modal {
 			for (const key of keys) {
 				if (!still.has(key)) continue;
 				try {
-					await this.actions.removeFromStorage(key);
+					// Linked again (another device rewrote its pointer) since the check above? Leave it.
+					if (!this.includeRecent && (await this.linkedAgainRecently(key, prefix))) continue;
+					const leftovers = await this.actions.removeFromStorage(key);
+					failed.push(...leftovers.map((k) => `${k} (${t("trash.pointerLeft")})`));
 					await this.ctx.resolver.invalidate({ alias: this.ctx.settings().alias, key });
 					deleted++;
 				} catch (err) {

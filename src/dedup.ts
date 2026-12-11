@@ -190,8 +190,9 @@ export async function dropPointers(backend: StorageBackend, key: string, prefixe
 			try {
 				const pointer = parsePointer(new TextDecoder().decode(await backend.get(o.key)));
 				if (!pointer || pointer.target === key) await backend.delete(o.key);
-			} catch {
-				failed.push(o.key);
+			} catch (err) {
+				// 404: it is gone already. Only other errors leave a pointer behind.
+				if ((err as { status?: number }).status !== 404) failed.push(o.key);
 			}
 		}
 	}

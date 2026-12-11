@@ -35,6 +35,8 @@ export interface StorageBackend {
 	 * is at the target.
 	 */
 	copy?(from: string, to: string): Promise<boolean>;
+	/** The storage's clock (from a response's Date header), or null if it does not tell. */
+	serverTime?(): Promise<number | null>;
 }
 
 export interface StoredObject {
@@ -52,6 +54,16 @@ export class StorageError extends Error {
 		super(message);
 		this.name = "StorageError";
 	}
+}
+
+/** The time in a response's Date header, or null. */
+export function dateHeader(headers: Record<string, string>): number | null {
+	for (const [name, value] of Object.entries(headers)) {
+		if (name.toLowerCase() !== "date") continue;
+		const time = Date.parse(value);
+		return Number.isNaN(time) ? null : time;
+	}
+	return null;
 }
 
 /** Encodes each path segment of a key for use in a URL. */

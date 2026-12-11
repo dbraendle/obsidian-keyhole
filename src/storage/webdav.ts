@@ -1,4 +1,4 @@
-import { encodeKeyPath, http, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
+import { dateHeader, encodeKeyPath, http, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseDavList, parseKeyholeList } from "./listing";
 import { signKey } from "./keyhole-sign";
 import { isLocalHost } from "./s3";
@@ -198,6 +198,15 @@ export class HttpBackend implements StorageBackend {
 			}
 			throw err;
 		}
+	}
+
+	async serverTime(): Promise<number | null> {
+		const headers: Record<string, string> = { Authorization: this.authHeader };
+		if (!this.config.keyholeServer) headers.Depth = "0";
+		const request = this.config.keyholeServer
+			? { url: `${this.base}?list=1&prefix=${encodeURIComponent("keyhole-time-")}`, method: "GET", headers }
+			: { url: this.base, method: "PROPFIND", headers };
+		return dateHeader((await http(request, t("storage.listFailed"))).headers);
 	}
 
 	async delete(key: string): Promise<void> {

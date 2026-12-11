@@ -283,6 +283,7 @@ export const en = {
 	"files.delete.confirm": "Delete",
 	"files.deleted": "Keyhole: \"{name}\" deleted.",
 	"files.delete.trashText": "\"{name}\" will be moved to the trash in your storage and its link removed from this note. A device that still needs the file brings it back on its own.",
+	"files.pointerLeft": "Keyhole: the file is gone, but its pointer could not be removed: {list}. It is removed the next time the trash is emptied.",
 	"files.trashed": "Keyhole: \"{name}\" moved to the trash.",
 	"common.cancel": "Cancel",
 

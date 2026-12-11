@@ -23,7 +23,7 @@ import { mimeOf } from "./mime";
 import type { StorageBackend, StoredObject } from "./storage/backend";
 
 // A day, optionally with ".2", ".3" … when another version of the same key was trashed that day.
-const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})(?:\.\d{1,2})?\/(.+)$/;
+const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})(?:\.(\d{1,2}))?\/(.+)$/;
 const MAX_SAME_DAY = 9;
 const DAY_MS = 24 * 3600 * 1000;
 /** How long "not in the trash" and a trash listing are remembered by the self-healing. */
@@ -38,6 +38,13 @@ export interface TrashEntry extends StoredObject {
 	original: string;
 	/** When it was moved there (UTC midnight, ms). */
 	trashedAt: number;
+	/** Which folder of that day: 1 for "<day>", 2 for "<day>.2" … (later folders are newer). */
+	sequence: number;
+}
+
+/** True if `a` went to the trash after `b`. */
+export function newerThan(a: TrashEntry, b: TrashEntry): boolean {
+	return a.trashedAt !== b.trashedAt ? a.trashedAt > b.trashedAt : a.sequence > b.sequence;
 }
 
 function isoDay(time: number): string {
@@ -66,10 +73,10 @@ export class TooLargeToCopyError extends Error {
 export function parseTrashKey(object: StoredObject, prefix: string): TrashEntry | null {
 	if (!object.key.startsWith(prefix)) return null;
 	const m = TRASH_RE.exec(object.key.slice(prefix.length));
-	if (!m?.[1] || !m[2] || !isValidKey(m[2])) return null;
+	if (!m?.[1] || !m[3] || !isValidKey(m[3])) return null;
 	const trashedAt = Date.parse(`${m[1]}T00:00:00Z`);
 	if (Number.isNaN(trashedAt)) return null;
-	return { ...object, original: m[2], trashedAt };
+	return { ...object, original: m[3], trashedAt, sequence: m[2] ? Number(m[2]) : 1 };
 }
 
 export function trashEntries(objects: StoredObject[], prefix: string): TrashEntry[] {
@@ -95,8 +102,9 @@ export async function relocate(
 		// A plain PUT would replace whatever is at the target: check first.
 		if (await exists(backend, to)) throw Object.assign(new Error("Another file is already at the target"), { status: 409 });
 		if (Number.isFinite(maxDeviceCopyBytes)) {
-			const size = (await backend.list(from)).find((o) => o.key === from)?.size ?? 0;
-			if (size > maxDeviceCopyBytes) throw new TooLargeToCopyError(size);
+			// Unknown size counts as too large: the download would have to fit into memory.
+			const size = (await backend.list(from)).find((o) => o.key === from)?.size;
+			if (size === undefined || size > maxDeviceCopyBytes) throw new TooLargeToCopyError(size ?? Number.POSITIVE_INFINITY);
 		}
 		await backend.put(to, await backend.get(from), mimeOf(from));
 	}
@@ -173,7 +181,7 @@ export class TrashHealer {
 		let found: TrashEntry | undefined;
 		for (const prefix of prefixes) {
 			for (const e of await this.entries(prefix)) {
-				if (e.original === key && (!found || e.trashedAt > found.trashedAt)) found = e;
+				if (e.original === key && (!found || newerThan(e, found))) found = e;
 			}
 		}
 		if (!found) {
@@ -233,7 +241,7 @@ export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlac
 	const newest = new Map<string, TrashEntry>();
 	for (const e of entries) {
 		const seen = newest.get(e.original);
-		if (!seen || e.trashedAt > seen.trashedAt) newest.set(e.original, e);
+		if (!seen || newerThan(e, seen)) newest.set(e.original, e);
 	}
 	for (const e of entries) {
 		const size = inPlace.get(e.original);

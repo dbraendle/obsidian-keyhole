@@ -272,6 +272,7 @@ export const de: Record<TextKey, string> = {
 	"files.delete.confirm": "Löschen",
 	"files.deleted": "Keyhole: „{name}“ gelöscht.",
 	"files.delete.trashText": "„{name}“ wird in den Papierkorb in deinem Speicher verschoben und der Link aus dieser Notiz entfernt. Ein Gerät, das die Datei noch braucht, holt sie von selbst zurück.",
+	"files.pointerLeft": "Keyhole: Die Datei ist gelöscht, ihr Zeiger ließ sich aber nicht entfernen: {list}. Er wird beim nächsten Leeren des Papierkorbs entfernt.",
 	"files.trashed": "Keyhole: „{name}“ in den Papierkorb verschoben.",
 	"common.cancel": "Abbrechen",
 
