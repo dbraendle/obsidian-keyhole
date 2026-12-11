@@ -128,12 +128,23 @@ describe("ContentIndex", () => {
 		expect(await index.find(ORIGINAL, null)).toBeNull();
 	});
 
-	it("never throws when the storage fails", async () => {
+	it("never throws when the storage fails, and says whether the pointer was written", async () => {
 		const backend = new MemoryBackend();
 		const index = new ContentIndex(() => backend, () => "");
+		await expect(index.remember(ORIGINAL, target, null)).resolves.toBe(true);
 		backend.fail = true;
-		await expect(index.remember(ORIGINAL, target, null)).resolves.toBeUndefined();
+		await expect(index.remember(ORIGINAL, target, null)).resolves.toBe(false);
 		await expect(index.find(ORIGINAL, null)).resolves.toBeNull();
+	});
+
+	it("only leads to uploads of this vault", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "vault/");
+		for (const other of ["keyhole-connection-test.txt", `vault/index/${ORIGINAL}`, "other/2026/11/abababababababab-photo.jpg"]) {
+			await backend.put(other, new ArrayBuffer(1));
+			await backend.put(pointerKey("vault/", ORIGINAL), new TextEncoder().encode(encodePointer(other)).buffer);
+			expect(await index.find(ORIGINAL, null), other).toBeNull();
+		}
 	});
 
 	it("only follows encrypted pointers that carry a valid MAC", async () => {
@@ -179,5 +190,14 @@ describe("recentlyUsedKeys", () => {
 		await backend.put("2026/02/2222222222222222-reused.jpg", new ArrayBuffer(1));
 		const used = await recentlyUsedKeys(backend, await backend.list(""), "", 300);
 		expect([...used]).toEqual(["2026/02/2222222222222222-reused.jpg"]);
+	});
+
+	it("fails instead of silently protecting less when a recent pointer cannot be read", async () => {
+		const backend = new MemoryBackend();
+		const index = new ContentIndex(() => backend, () => "");
+		await index.remember("2".repeat(64), "2026/02/2222222222222222-reused.jpg", null);
+		const objects = await backend.list("");
+		backend.fail = true;
+		await expect(recentlyUsedKeys(backend, objects, "", 0)).rejects.toThrow();
 	});
 });

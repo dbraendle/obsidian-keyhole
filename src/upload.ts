@@ -12,7 +12,7 @@ import type { KeyholeSettings } from "./settings";
 import type { StorageBackend } from "./storage/backend";
 import { messageOf } from "./render";
 import { prepareImage } from "./image";
-import { contentId, ContentIndex, pointerId, renditionOf } from "./dedup";
+import { contentId, ContentIndex, pointerId, renditionOf, type Preparation } from "./dedup";
 import { t } from "./i18n";
 
 export interface UploadContext {
@@ -132,11 +132,19 @@ export class Uploader {
 	 */
 	async store(original: File, originalName: string, optimize = true): Promise<StoredFile> {
 		const settings = this.ctx.settings();
+		// Read once: the picture is prepared with exactly the settings its content id names,
+		// even if they change while it waits in the queue.
+		const preparation: Preparation = {
+			optimizeImages: settings.optimizeImages,
+			imageMaxEdge: settings.imageMaxEdge,
+			imageQuality: settings.imageQuality,
+			imageMetadata: settings.imageMetadata,
+		};
 		let file = original;
 		let name = originalName;
 		// Files that are in the storage already were prepared when they went up: never touch them again.
 		if (optimize) {
-			const smaller = await this.optimize(original, originalName);
+			const smaller = await this.optimize(original, originalName, preparation);
 			if (smaller) {
 				file = smaller;
 				name = smaller.name;
@@ -154,16 +162,16 @@ export class Uploader {
 		const prepared = file !== original;
 		const id = await contentId(
 			prepared ? await hashOf(original, original.size > MULTIPART_THRESHOLD_BYTES) : hash,
-			prepared ? renditionOf(settings) : null,
+			prepared ? renditionOf(preparation) : null,
 		);
 
 		const pointer = settings.dedupUploads ? await pointerId(id, vaultKey) : null;
 		if (pointer) {
 			const existing = await this.index.find(pointer, vaultKey);
-			if (existing) {
+			// Rewriting the pointer marks the file as used again, so clean-up leaves it alone for a
+			// while. If that fails, the file is not protected: upload it instead of linking it.
+			if (existing && (await this.index.remember(pointer, existing, vaultKey))) {
 				const ref: KeyholeRef = vaultKey ? { alias: settings.alias, key: existing, name: safeName } : { alias: settings.alias, key: existing };
-				// Rewriting the pointer marks the file as used again, so clean-up leaves it alone for a while.
-				await this.index.remember(pointer, existing, vaultKey);
 				await this.ctx.resolver.prime(ref, file);
 				return { ref, name, bytes: file.size, originalBytes: original.size };
 			}
@@ -201,8 +209,7 @@ export class Uploader {
 	/** One image at a time: decoding a 12-megapixel photo takes a lot of memory on phones. */
 	private optimizing: Promise<unknown> = Promise.resolve();
 
-	private optimize(file: File, name: string): Promise<File | null> {
-		const settings = this.ctx.settings();
+	private optimize(file: File, name: string, settings: Preparation): Promise<File | null> {
 		const run = this.optimizing.then(() =>
 			prepareImage(file, name, {
 				resize: settings.optimizeImages,

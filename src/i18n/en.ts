@@ -290,6 +290,7 @@ export const en = {
 		"Your storage has no folder for this vault (see Key prefix). Only files that look like Keyhole uploads are listed, but if another vault uses the same storage without a prefix, its files show up here as well – check carefully.",
 	"cleanup.includeRecent": "Also show files from the last {days} days",
 	"cleanup.onlyRecent": "Nothing older than {days} days. 1 unused file is from the last {days} days – turn on the switch above to see it.|Nothing older than {days} days. {count} unused files are from the last {days} days – turn on the switch above to see them.",
+	"cleanup.indexUnreadable": "Could not check which files were linked again recently ({error}). Nothing is offered for clean-up; try again later.",
 	"cleanup.nothing": "Nothing to clean up.",
 	"cleanup.selectAll": "Select all",
 	"cleanup.delete": "Delete 1 file ({size})|Delete {count} files ({size})",

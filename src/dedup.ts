@@ -11,7 +11,7 @@
  */
 import { sha256Hex } from "./crypto";
 import { indexId, indexMac } from "./e2e/format";
-import { isEncryptedKey, isValidKey, normalizePrefix } from "./link";
+import { isEncryptedKey, isUploadKey, isValidKey, normalizePrefix } from "./link";
 import type { KeyholeSettings } from "./settings";
 import type { StorageBackend, StoredObject } from "./storage/backend";
 import { runLimited } from "./upload-rules";
@@ -24,7 +24,9 @@ const POINTER_ID_RE = /^index\/(?:[0-9a-f]{64}|[0-9a-f]{32})$/;
  * Describes how a picture was prepared before upload. Two devices with the same settings
  * produce the same description, even if their image encoders produce different bytes.
  */
-export function renditionOf(settings: Pick<KeyholeSettings, "optimizeImages" | "imageMaxEdge" | "imageQuality" | "imageMetadata">): string {
+export type Preparation = Pick<KeyholeSettings, "optimizeImages" | "imageMaxEdge" | "imageQuality" | "imageMetadata">;
+
+export function renditionOf(settings: Preparation): string {
 	const resize = settings.optimizeImages ? `resize=${settings.imageMaxEdge}@${settings.imageQuality}` : "resize=off";
 	return `${resize};metadata=${settings.imageMetadata}`;
 }
@@ -88,7 +90,8 @@ export class ContentIndex {
 		try {
 			const backend = this.backend();
 			const pointer = parsePointer(new TextDecoder().decode(await backend.get(pointerKey(this.prefix(), id))));
-			if (!pointer) return null;
+			// Only ever lead to a Keyhole upload of this vault, never to a pointer, the trash or other files.
+			if (!pointer || !isUploadKey(pointer.target, normalizePrefix(this.prefix()))) return null;
 			// Plain and encrypted pointers have different names, but never trust that alone.
 			if (isEncryptedKey(pointer.target) !== Boolean(vaultKey)) return null;
 			if (vaultKey && pointer.mac !== (await indexMac(vaultKey, id, pointer.target))) return null;
@@ -100,15 +103,17 @@ export class ContentIndex {
 
 	/**
 	 * Writes (or rewrites) the pointer. Rewriting it on every reuse also marks the file as
-	 * recently used, which clean-up respects (see recentlyUsedKeys). Never throws.
+	 * recently used, which clean-up respects (see recentlyUsedKeys). Never throws; resolves
+	 * to false if the pointer could not be written.
 	 */
-	async remember(id: string, target: string, vaultKey: Uint8Array<ArrayBuffer> | null): Promise<void> {
+	async remember(id: string, target: string, vaultKey: Uint8Array<ArrayBuffer> | null): Promise<boolean> {
 		try {
 			const mac = vaultKey ? await indexMac(vaultKey, id, target) : "";
 			const body = new TextEncoder().encode(encodePointer(target, mac));
 			await this.backend().put(pointerKey(this.prefix(), id), body.buffer, "text/plain");
+			return true;
 		} catch {
-			// Only the shortcut is lost; the file itself was stored.
+			return false;
 		}
 	}
 }
@@ -117,18 +122,15 @@ export class ContentIndex {
  * Keys of files that were linked again recently (their pointer was rewritten after
  * `cutoff`). Clean-up treats them like new uploads: a note that uses one may not have
  * reached this device yet. Only recent pointers are read, so this stays cheap.
- * Pointers with an unknown date count as recent; unreadable ones are skipped.
+ * Pointers with an unknown date count as recent. A recent pointer that cannot be read makes
+ * this throw: clean-up must not offer a file it cannot tell is protected.
  */
 export async function recentlyUsedKeys(backend: StorageBackend, objects: StoredObject[], prefix: string, cutoff: number): Promise<Set<string>> {
 	const recent = objects.filter((o) => isPointerKey(o.key, prefix) && (o.lastModified === 0 || o.lastModified >= cutoff));
 	const out = new Set<string>();
 	await runLimited(recent, 4, async (o) => {
-		try {
-			const pointer = parsePointer(new TextDecoder().decode(await backend.get(o.key)));
-			if (pointer) out.add(pointer.target);
-		} catch {
-			// skip
-		}
+		const pointer = parsePointer(new TextDecoder().decode(await backend.get(o.key)));
+		if (pointer) out.add(pointer.target);
 	});
 	return out;
 }

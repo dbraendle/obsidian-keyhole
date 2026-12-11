@@ -278,6 +278,7 @@ export const de: Record<TextKey, string> = {
 		"Dein Speicher hat keinen eigenen Ordner für diesen Vault (siehe „Ordner im Speicher“). Es werden nur Dateien gelistet, die wie Keyhole-Uploads aussehen. Nutzt aber ein anderer Vault denselben Speicher ohne eigenen Ordner, tauchen dessen Dateien hier auch auf – genau hinschauen.",
 	"cleanup.includeRecent": "Auch Dateien der letzten {days} Tage zeigen",
 	"cleanup.onlyRecent": "Nichts, was älter als {days} Tage ist. 1 ungenutzte Datei stammt aus den letzten {days} Tagen – schalte oben den Schalter ein, um sie zu sehen.|Nichts, was älter als {days} Tage ist. {count} ungenutzte Dateien stammen aus den letzten {days} Tagen – schalte oben den Schalter ein, um sie zu sehen.",
+	"cleanup.indexUnreadable": "Konnte nicht prüfen, welche Dateien kürzlich erneut verlinkt wurden ({error}). Es wird nichts zum Aufräumen angeboten; versuch es später noch einmal.",
 	"cleanup.nothing": "Nichts aufzuräumen.",
 	"cleanup.selectAll": "Alle auswählen",
 	"cleanup.delete": "1 Datei löschen ({size})|{count} Dateien löschen ({size})",

@@ -432,7 +432,11 @@ class CleanupModal extends Modal {
 				this.ctx.backend().list(prefix),
 				this.actions.referencedKeys(),
 			]);
-			this.recentlyUsed = await recentlyUsedKeys(this.ctx.backend(), this.objects, prefix, graceCutoff(Date.now()));
+			try {
+				this.recentlyUsed = await recentlyUsedKeys(this.ctx.backend(), this.objects, prefix, graceCutoff(Date.now()));
+			} catch (err) {
+				throw new Error(t("cleanup.indexUnreadable", { error: messageOf(err) }), { cause: err });
+			}
 			this.render();
 		} catch (err) {
 			this.contentEl.empty();

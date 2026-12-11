@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Each file is stored only once, also across months, file names and devices: before uploading, Keyhole looks up a small pointer per file (folder `index` in the storage) and links the file that is there already. Files keep their readable names; files uploaded before get a pointer the next time they are uploaded. Can be turned off ("Store each file only once"). If the look-up fails, the file is simply uploaded as before.
+- Each file is stored only once, also across months, file names and devices: before uploading, Keyhole looks up a small pointer per file (folder `index` in the storage) and links the file that is there already. Files keep their readable names; files uploaded before get a pointer the next time they are uploaded. Can be turned off ("Store each file only once"). If the look-up fails, the file is simply uploaded as before. Update Keyhole on all your devices before running "Clean up storage" on one of them: older versions do not know that a file was linked again and may offer it.
 - Clean-up leaves files alone that were linked again within the last 7 days, like new uploads.
 
 ## 0.11.5
