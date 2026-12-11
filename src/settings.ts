@@ -79,7 +79,10 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	storageType: "s3",
 	alias: "main",
 	keyPrefix: "",
-	dedupUploads: true,
+	// Off in 0.12: Keyhole 0.11 and older do not know the pointers, and their clean-up deletes
+	// for good, so a file linked again this way could be offered there. Turn on once every
+	// device runs 0.12 or later.
+	dedupUploads: false,
 
 	s3Endpoint: "",
 	s3Region: "auto",

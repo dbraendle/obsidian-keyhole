@@ -65,6 +65,19 @@ export function sizeWithin(object: StoredObject | undefined, limit: number): boo
 }
 
 /** The time in a response's Date header, or null. */
+/**
+ * The storage's clock: the Date header of any answer to `params`, whatever its status. An error
+ * (403 where the credentials may only list under the vault's prefix, 404) carries the time just
+ * as well. Null only without an answer or without a usable header.
+ */
+export async function serverDate(params: RequestUrlParam): Promise<number | null> {
+	try {
+		return dateHeader((await requestUrl({ ...params, throw: false })).headers);
+	} catch {
+		return null;
+	}
+}
+
 export function dateHeader(headers: Record<string, string>): number | null {
 	for (const [name, value] of Object.entries(headers)) {
 		if (name.toLowerCase() !== "date") continue;

@@ -3,7 +3,7 @@
  *
  * No device can ever know for sure that a file is no longer needed: another device may
  * not have synced for months, and scripts may write notes past Obsidian. So deleting
- * moves the file to `{prefix}trash/{yyyy-mm-dd}/{key}/{copy id}`, and a device that needs a
+ * moves the file to `{prefix}trash/{yyyy-mm-dd}/{yyyy}-{mm}-{copy id}-{name}`, and a device that needs a
  * file that is missing brings it back from there on its own.
  *
  * Only emptying the trash deletes for good, and only by age: entries at least N days old
@@ -26,16 +26,18 @@ import { isUploadKey, isValidKey, normalizePrefix } from "./link";
 import { mimeOf } from "./mime";
 import { sizeWithin, type StorageBackend, type StoredObject } from "./storage/backend";
 
-// trash/<day>/<original key>/<copy id>. The copy id is unique, so a trash key is never reused.
-// It is the last segment on purpose: an upload key always ends in "<16 hex>-<name>" or
-// "<32 hex>.khe", never in a copy id, so no upload (from any version, under any key prefix,
-// even one that contains "trash/<day>/") can ever look like a trash entry.
-const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})\/(.+)\/([0-9a-z]{9}-[0-9a-z]{8})$/;
+// {prefix}trash/<day>/<yyyy>-<mm>-<copy id>-<upload name> for the upload {prefix}<yyyy>/<mm>/<upload name>.
+// Flat on purpose: one folder per day, so WebDAV lists the trash with one request per day, not
+// per file. The copy id is unique, so a trash key is never reused. And no upload can ever look
+// like a trash entry, whatever its key prefix (any version, even one containing "trash/<day>/"):
+// an upload's last segment starts with 16 or 32 hex digits, a trash entry's with "<yyyy>-".
+const NAME = "[0-9a-f]{16}-[A-Za-z0-9._-]+|[0-9a-f]{32}\\.khe";
+const TRASH_RE = new RegExp(`^trash/(\\d{4}-\\d{2}-\\d{2})/(\\d{4})-(\\d{2})-([0-9a-z]{9}-[0-9a-z]{8})-(${NAME})$`);
+const UPLOAD_RE = new RegExp(`^(.*?)(\\d{4})/(\\d{2})/(${NAME})$`);
 const DAY_MS = 24 * 3600 * 1000;
 /** How long "not in the trash" and a trash listing are remembered by the self-healing. */
 const MISS_TTL_MS = 5 * 60 * 1000;
 const LISTING_TTL_MS = 60 * 1000;
-const UPLOAD_TAIL_RE = /^(.*?)\d{4}\/\d{2}\/(?:[0-9a-f]{16}-[A-Za-z0-9._-]+|[0-9a-f]{32}\.khe)$/;
 /** Emptying never removes anything younger than this, whatever the setting says. */
 export const MIN_TRASH_DAYS = 30;
 
@@ -65,12 +67,24 @@ function isoDay(time: number): string {
 
 /** The prefix a Keyhole upload was made with (from its key), or the given one for other keys. */
 export function trashPrefixFor(key: string, fallback: string): string {
-	const m = UPLOAD_TAIL_RE.exec(key);
+	const m = UPLOAD_RE.exec(key);
 	return m ? (m[1] ?? "") : normalizePrefix(fallback);
 }
 
-export function trashKey(key: string, prefix: string, now: number, copyId = newCopyId(now)): string {
-	return `${trashPrefixFor(key, prefix)}trash/${isoDay(now)}/${key}/${copyId}`;
+/** Where a Keyhole upload goes in today's trash; null for keys Keyhole did not upload. */
+export function trashKey(key: string, now: number, copyId = newCopyId(now)): string | null {
+	const m = UPLOAD_RE.exec(key);
+	if (!m || !isValidKey(key)) return null;
+	const [, prefix = "", yyyy = "", mm = "", name = ""] = m;
+	return `${prefix}trash/${isoDay(now)}/${yyyy}-${mm}-${copyId}-${name}`;
+}
+
+/** The file is not a Keyhole upload (a hand-written key): Keyhole leaves it alone. */
+export class NotAnUploadError extends Error {
+	constructor(readonly key: string) {
+		super(`Not a Keyhole upload: ${key}`);
+		this.name = "NotAnUploadError";
+	}
 }
 
 /** Copying a file this large through the device is refused (phones run out of memory). */
@@ -85,10 +99,12 @@ export class TooLargeToCopyError extends Error {
 export function parseTrashKey(object: StoredObject, prefix: string): TrashEntry | null {
 	if (!object.key.startsWith(prefix)) return null;
 	const m = TRASH_RE.exec(object.key.slice(prefix.length));
-	if (!m?.[1] || !m[2] || !m[3] || !isValidKey(m[2])) return null;
+	if (!m?.[1] || !m[2] || !m[3] || !m[4] || !m[5]) return null;
+	const original = `${prefix}${m[2]}/${m[3]}/${m[5]}`;
+	if (!isUploadKey(original, prefix)) return null;
 	const trashedAt = Date.parse(`${m[1]}T00:00:00Z`);
 	if (Number.isNaN(trashedAt)) return null;
-	return { ...object, original: m[2], trashedAt, copyId: m[3] };
+	return { ...object, original, trashedAt, copyId: m[4] };
 }
 
 export function trashEntries(objects: StoredObject[], prefix: string): TrashEntry[] {
@@ -134,16 +150,12 @@ export async function relocate(
  * at that key, and no later move reuses it. (A conflict is practically impossible; one is
  * retried once with another id.)
  */
-export async function moveToTrash(
-	backend: StorageBackend,
-	key: string,
-	prefix: string,
-	now = Date.now(),
-	maxDeviceCopyBytes = Number.POSITIVE_INFINITY,
-): Promise<void> {
+export async function moveToTrash(backend: StorageBackend, key: string, now = Date.now(), maxDeviceCopyBytes = Number.POSITIVE_INFINITY): Promise<void> {
 	for (let attempt = 1; ; attempt++) {
+		const target = trashKey(key, now);
+		if (!target) throw new NotAnUploadError(key);
 		try {
-			await relocate(backend, key, trashKey(key, prefix, now), "move", maxDeviceCopyBytes);
+			await relocate(backend, key, target, "move", maxDeviceCopyBytes);
 			return;
 		} catch (err) {
 			if ((err as { status?: number }).status !== 409 || attempt >= 2) throw err;
@@ -240,9 +252,7 @@ export class TrashHealer {
  */
 export function oldTrashEntries(entries: TrashEntry[], now: number, days: number, prefix: string): TrashEntry[] {
 	const minAge = Math.max(days, MIN_TRASH_DAYS) * DAY_MS;
-	// Only copies of files Keyhole uploaded under this very prefix: the trash lives next to the
-	// file, so anything else (a hand-written key, another vault's upload under a nested prefix)
-	// is not this vault's to delete. Such entries stay until removed by hand.
+	// Only copies of files Keyhole uploaded under this very prefix (parseTrashKey ensures it).
 	entries = entries.filter((e) => isUploadKey(e.original, prefix));
 	// Counted from the end of the day in the key (the time of day is not recorded), or from the
 	// storage's date if that is later: a device with a wrong clock (a day long past) must not

@@ -222,7 +222,7 @@ export const en = {
 	"settings.prefix.desc": "Optional. Keyhole puts all uploads into this folder at your storage provider, which keeps them apart from other things in the same storage, for example another vault. Changing it only affects new uploads; existing links keep working.",
 	"settings.dedup": "Store each file only once",
 	"settings.dedup.desc":
-		"Before uploading, Keyhole asks the storage whether the same file is already there (uploaded in another month, under another name or from another device) and links that one instead. For this it keeps a small pointer per file in the folder \"index\". Files keep their readable names. If the look-up fails, the file is simply uploaded.",
+		"Before uploading, Keyhole asks the storage whether the same file is already there (uploaded in another month, under another name or from another device) and links that one instead. For this it keeps a small pointer per file in the folder \"index\". Files keep their readable names. If the look-up fails, the file is simply uploaded. Off by default: turn it on only once every device runs Keyhole 0.12 or later. Older versions do not know about this, and their \"Clean up storage\" deletes for good, so it could offer a file that a note on a newer device has just linked again.",
 	"settings.alias": "Storage name in links",
 	"settings.alias.desc":
 		"Currently: {alias}. Every link Keyhole writes starts with this word (keyhole://{alias}/…). It stands for the storage configured above, so that notes never contain the storage address. You do not need to change it. If you do, the existing links stop working.",
@@ -401,6 +401,7 @@ export const en = {
 	"trash.noClock": "Your storage does not tell its time, so Keyhole cannot tell safely how old the files in the trash are. Nothing was deleted. Delete old folders under \"trash\" in your storage yourself.",
 	"trash.noClockMove": "Your storage did not tell its time just now, so the file was not moved to the trash (the trash dates its entries by the storage's clock). Try again.",
 	"trash.settingsChanged": "Keyhole: the settings changed while the dialog was open (another storage or key prefix?). Nothing was changed; open it again.",
+	"trash.notUpload": "This file was not uploaded by Keyhole (its storage name has another form), so Keyhole does not move it. Remove it in your storage yourself if you want to.",
 	"trash.pointerLeft": "a pointer of a deleted file could not be removed; it is tried again next time",
 	"trash.tooLarge": "This file ({size}) is too large to be moved to the trash through this device: your storage cannot move files itself. Remove it on a computer, or update the Keyhole server to 0.8 or later.",
 	"trash.noteUnreadable": "The note \"{path}\" arrived meanwhile but could not be read, so nothing more was removed. Try again later.",

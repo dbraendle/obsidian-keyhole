@@ -1,5 +1,5 @@
 import { sha256Hex } from "../crypto";
-import { dateHeader, encodeKeyPath, http, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
+import { encodeKeyPath, http, serverDate, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseS3List } from "./listing";
 import { multipartUpload } from "./multipart";
 import { copyObject } from "./s3-copy";
@@ -148,7 +148,7 @@ export class S3Backend implements StorageBackend {
 		url.searchParams.set("max-keys", "1");
 		url.searchParams.set("prefix", "keyhole-time-");
 		const headers = await signHeaders(this.creds, { method: "GET", url, headers: {}, payloadHash: await sha256Hex("") });
-		return dateHeader((await http({ url: url.toString(), method: "GET", headers }, t("storage.listFailed"))).headers);
+		return serverDate({ url: url.toString(), method: "GET", headers });
 	}
 
 	async delete(key: string): Promise<void> {

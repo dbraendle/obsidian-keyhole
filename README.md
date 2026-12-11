@@ -103,18 +103,20 @@ To move everything at once, open the **File overview** and press **Move all**: e
 
 Deleting a link does not delete the file. **Clean up storage** compares your storage with the notes of this vault and lists files no note uses anymore; you pick what to remove. Only files that Keyhole uploaded under this vault's key prefix are listed, never other files in the same bucket. Files from the last 7 days are hidden by default, because notes on other devices may not have synced yet.
 
+**Update Keyhole on every device before you clean up, and before you turn on "Store each file only once".** Keyhole 0.11 and older delete for good when they clean up, and they do not know that a newer device has linked an old file again (deduplication). Their clean-up can offer and delete such a file. That is why "Store each file only once" is off by default in this version.
+
 ### The trash, and when files are deleted for good
 
 Keyhole can never know for sure that a file is no longer needed. It only sees the notes on the device it runs on. A phone that has not synced for months, a laptop that was off, or a script that writes notes while Obsidian is closed may all still link a file that looks unused here. A file deleted from the storage is gone for every one of them.
 
-So **removing a file never deletes it.** Removing a file (clean-up, or "Move to the trash in storage" on a file in a note) moves it to the trash: `trash/<date>/<key>/<copy id>` in your storage, next to the file (under the key prefix it was uploaded with). The file keeps its path inside the folder of the day; every copy is stored under an id of its own, so a trash entry is never overwritten or reused, and no upload can ever look like a trash entry.
+So **removing a file never deletes it.** Removing a file (clean-up, or "Move to the trash in storage" on a file in a note) moves it to the trash: one folder per day, `trash/<date>/`, in your storage next to the file (under the key prefix it was uploaded with). A file `2026/11/<name>` lands there as `2026-11-<copy id>-<name>`: every copy gets an id of its own, so a trash entry is never overwritten or reused, and no upload can ever look like a trash entry. Only files Keyhole uploaded are moved; a link to a file with another kind of name is left alone.
 
 - **Files come back on their own.** When a device needs a file that is in the trash (a note shows it, a video plays it), Keyhole brings it back to where it was. The old phone that syncs after months just works, as long as the file is still in the trash. On storage that can only copy (S3, servers without the move request), the copy in the trash stays where it is.
 - **Only "Empty trash" deletes for good, and only by age.** It deletes what has been in the trash for at least the number of days set in the settings (30 by default, never fewer). That is the whole rule: emptying does not try to find out whether some device still needs a file, because no check across devices can know that without a central coordinator, and every such check we built added new ways to lose a file. Before deleting, it puts back files that a note on this device links and that are missing, as a courtesy, not a promise.
 - **What that means for you:** pick the number of days to be longer than any of your devices goes without being used. A device that stays off for longer may find files gone that it still links. Keyhole never empties the trash on its own; you decide when.
 - **You can also delete old date folders under `trash/` yourself**, with your storage's own tools (the provider's web console, a file manager, `rclone`), or let the storage do it: S3, R2 and similar services can delete everything under `trash/` after a number of days with a lifecycle rule.
 
-Moving does not replace a file and never deletes one because something is in the way (one exception under "Known limits"). Days come from the storage's clock where it tells it, otherwise from the device's.
+Moving does not replace a file and never deletes one because something is in the way (one exception under "Known limits"). Days come from the storage's clock, never from the device's (see "Known limits").
 
 #### Known limits
 
@@ -147,7 +149,7 @@ What you should know before you turn it on:
 
 - **There is no recovery.** If you lose the key, the encrypted files are gone. The key is kept in each device's keychain, never in your vault.
 - Encrypted audio and video cannot be streamed; they are downloaded completely before they play.
-- Files you uploaded before stay unencrypted and keep working; only new uploads are encrypted. To encrypt the old ones too, run **Encrypt existing files** (in the settings or the command palette): it uploads them again encrypted and rewrites the links in your notes and canvases. The old unencrypted copies stay in your storage until you delete them with **Clean up storage**; do that once all your devices have synced.
+- Files you uploaded before stay unencrypted and keep working; only new uploads are encrypted. To encrypt the old ones too, run **Encrypt existing files** (in the settings or the command palette): it uploads them again encrypted and rewrites the links in your notes and canvases. The old unencrypted copies stay in your storage. Once all your devices have synced, **Clean up storage** moves them to the trash; they are deleted for good when you empty the trash after the set number of days, or right away if you delete them from `trash/` in your storage yourself.
 - The file name moves from the storage into the link in your note: `![photo.jpg](keyhole://main/2026/11/<id>.khe#photo.jpg)`. The part after `#` never leaves your vault.
 - Still visible to the provider: file sizes, upload times and how many files you have.
 - You can switch *Encrypt new uploads* off again at any time; encrypted files stay readable as long as the device has the key.

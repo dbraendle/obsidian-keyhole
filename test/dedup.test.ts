@@ -14,7 +14,7 @@ import {
 	tagOf,
 } from "../src/dedup";
 import { generateVaultKey } from "../src/e2e/format";
-import { MemoryBackend } from "./memory-backend";
+import { MemoryBackend, trashed } from "./memory-backend";
 
 const ORIGINAL = "ab".repeat(32);
 const settings = { optimizeImages: true, imageMaxEdge: 2560, imageQuality: 85, imageMetadata: "strip" as const };
@@ -192,7 +192,7 @@ describe("together with the trash", () => {
 		const backend = new MemoryBackend();
 		const index = new ContentIndex(() => backend, () => "");
 		await backend.put(target, new ArrayBuffer(1));
-		await backend.put(`trash/2026-12-11/2026/10/cdcdcdcdcdcdcdcd-old.jpg/000000001-seed0001`, new ArrayBuffer(1));
+		await backend.put(trashed(`2026-12-11`, `2026/10/cdcdcdcdcdcdcdcd-old.jpg`, "000000001-seed0001"), new ArrayBuffer(1));
 		await index.remember(ORIGINAL, target, null);
 		await index.remember("1".repeat(64), "2026/10/cdcdcdcdcdcdcdcd-old.jpg", null);
 		await index.remember("2".repeat(64), "2026/09/efefefefefefefef-gone.jpg", null);

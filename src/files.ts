@@ -10,7 +10,7 @@ import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
 import { danglingPointers, exists, recentlyUsedKeys, tagOf } from "./dedup";
-import { listTrash, MIN_TRASH_DAYS, moveToTrash, newerThan, oldTrashEntries, relocate, TooLargeToCopyError, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
+import { listTrash, MIN_TRASH_DAYS, moveToTrash, newerThan, NotAnUploadError, oldTrashEntries, relocate, TooLargeToCopyError, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
 
 export interface FilesContext {
 	app: App;
@@ -236,18 +236,18 @@ export class FileActions {
 	 * emptying the trash does, by age (see emptyTrash).
 	 */
 	async removeFromStorage(key: string, backend: StorageBackend = this.ctx.backend()): Promise<void> {
-		const settings = this.ctx.settings();
 		// The day in the trash key comes from the storage's clock only: a device clock far behind
 		// would file a fresh entry under a day long past (and WebDAV keeps the old date on MOVE),
 		// so emptying would find it old at once. Without the storage's time nothing is moved.
 		const now = await storageNow(backend, "trash.noClockMove");
 		try {
 			// The pointer stays while the file is in the trash: a new upload of it brings it back.
-			await moveToTrash(backend, key, normalizePrefix(settings.keyPrefix), now, this.ctx.maxDeviceCopyBytes());
+			await moveToTrash(backend, key, now, this.ctx.maxDeviceCopyBytes());
 		} catch (err) {
 			// Already gone (another device removed it, or the answer to an earlier try was lost): done.
 			// Servers report that differently (404, rclone 403), so ask whether it is still there.
 			if (await exists(backend, key).catch(() => true)) {
+				if (err instanceof NotAnUploadError) throw new Error(t("trash.notUpload"), { cause: err });
 				if (err instanceof TooLargeToCopyError) {
 					throw new Error(t("trash.tooLarge", { size: Number.isFinite(err.bytes) ? formatBytes(err.bytes) : "?" }), { cause: err });
 				}
