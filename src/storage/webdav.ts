@@ -134,13 +134,7 @@ export class HttpBackend implements StorageBackend {
 	}
 
 	async move(from: string, to: string): Promise<void> {
-		if (this.config.keyholeServer) {
-			// The Keyhole server has no move: copy through this device, then delete.
-			const data = await this.get(from);
-			await this.put(to, data, "application/octet-stream");
-			await this.delete(from);
-			return;
-		}
+		if (this.config.keyholeServer) return this.moveOnKeyholeServer(from, to);
 		const request = {
 			url: this.url(from),
 			method: "MOVE",
@@ -156,6 +150,33 @@ export class HttpBackend implements StorageBackend {
 			// The target exists already. Keys are content-addressed, so it holds the same file.
 			await this.delete(from);
 		}
+	}
+
+	/** Set once the Keyhole server answered that it does not know MOVE (before 0.8). */
+	private serverCannotMove = false;
+
+	/**
+	 * Keyhole server 0.8+ moves on its own disk, so a large video never passes through the
+	 * phone. Older servers (or a proxy that refuses the method) get the file copied through
+	 * this device instead.
+	 */
+	private async moveOnKeyholeServer(from: string, to: string): Promise<void> {
+		if (!this.serverCannotMove) {
+			try {
+				await http(
+					{ url: this.url(from), method: "MOVE", headers: { Authorization: this.authHeader, "X-Keyhole-Destination": encodeKeyPath(to) } },
+					t("storage.moveFailed"),
+				);
+				return;
+			} catch (err) {
+				const status = err instanceof StorageError ? err.status : undefined;
+				// The target exists already. Keys are content-addressed, so it holds the same file.
+				if (status === 412) return this.delete(from);
+				if (status === 405 || status === 501) this.serverCannotMove = true;
+			}
+		}
+		await this.put(to, await this.get(from), "application/octet-stream");
+		await this.delete(from);
 	}
 
 	async delete(key: string): Promise<void> {
