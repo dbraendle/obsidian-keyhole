@@ -1,0 +1,58 @@
+name: Beta
+
+# A pushed tag like 0.12.0-beta.1 publishes that commit as a GitHub pre-release (for BRAT).
+# It never touches main: the community store and Obsidian's updater read manifest.json on
+# main and keep offering the latest regular release. The tag must match manifest.json.
+
+on:
+  push:
+    tags: ["*-beta.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prerelease:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tag matches manifest.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p 'require("./manifest.json").version')
+          if [ "$version" != "$TAG" ]; then
+            echo "Tag $TAG does not match manifest.json version $version." >&2
+            exit 1
+          fi
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+      # Lets users verify that the release files were built from this repository.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            main.js
+            styles.css
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" main.js manifest.json styles.css \
+            --verify-tag --prerelease --latest=false --title "$TAG" \
+            --notes "Beta for testing with BRAT. Not in the community store; see CHANGELOG.md (Unreleased) for what is new."
