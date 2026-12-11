@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.5
+
+- Updates development dependencies (Obsidian API types 1.16.0, ESLint, typescript-eslint, Vitest, Node types) and the CI's setup-node action, and moves two build-time packages past published advisories (cross-spawn 7.1.2, minimatch 11.0.10). None of them is part of the plugin itself; no functional change.
+
 ## 0.11.4
 
 - Adds Buy Me a Coffee as a third funding link. No functional change.
