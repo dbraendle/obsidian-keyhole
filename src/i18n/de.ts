@@ -121,6 +121,7 @@ export const de: Record<TextKey, string> = {
 	"storage.listFailed": "Dateien auflisten fehlgeschlagen",
 	"storage.deleteFailed": "Löschen fehlgeschlagen",
 	"storage.moveFailed": "Verschieben fehlgeschlagen",
+	"storage.moveConflict": "Verschieben fehlgeschlagen: Am Ziel liegt schon eine andere Datei. Beide wurden behalten.",
 	"storage.mkcolFailed": "Ordner anlegen fehlgeschlagen",
 	"storage.networkError": "{what}: Netzwerkfehler ({error})",
 	"storage.status401": "nicht angemeldet (401) – prüfe die Zugangsdaten",
@@ -263,6 +264,7 @@ export const de: Record<TextKey, string> = {
 	"files.delete.title": "Aus dem Speicher löschen?",
 	"files.delete.text": "„{name}“ wird aus deinem Speicher gelöscht und der Link aus dieser Notiz entfernt. Das lässt sich nicht rückgängig machen.",
 	"files.delete.others": "Achtung: {count} weitere Notiz(en) nutzen diese Datei auch ({notes}); dort erscheint danach ein Fehler.",
+	"files.delete.othersTrash": "{count} weitere Notiz(en) nutzen diese Datei auch ({notes}); die nächste, die sie anzeigt, holt sie aus dem Papierkorb zurück.",
 	"files.delete.confirm": "Löschen",
 	"files.deleted": "Keyhole: „{name}“ gelöscht.",
 	"files.delete.trashText": "\"{name}\" wird in den Papierkorb in deinem Speicher verschoben und der Link aus dieser Notiz entfernt. Ein Gerät, das die Datei noch braucht, holt sie von selbst zurück.",
@@ -381,6 +383,7 @@ export const de: Record<TextKey, string> = {
 	"settings.trash.days.desc": "Gezählt ab dem Tag, an dem eine Datei in den Papierkorb kam. Mindestens {min} Tage.",
 	"settings.trash.empty": "Papierkorb leeren",
 	"settings.trash.empty.desc": "Zeigt, wie viel im Papierkorb liegt, und löscht es auf Wunsch endgültig.",
+	"trash.conflict": "an ihrem Platz liegt eine andere Datei mit diesem Namen; beide behalten",
 	"trash.nothing": "Keyhole: Der Papierkorb ist leer.",
 	"trash.confirm.title": "Papierkorb leeren?",
 	"trash.confirm.text":

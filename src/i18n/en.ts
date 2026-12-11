@@ -129,6 +129,7 @@ export const en = {
 	"storage.listFailed": "Listing files failed",
 	"storage.deleteFailed": "Deleting failed",
 	"storage.moveFailed": "Moving failed",
+	"storage.moveConflict": "Moving failed: another file is already at the target. Both were kept.",
 	"storage.mkcolFailed": "Creating folder failed",
 	"storage.networkError": "{what}: network error ({error})",
 	"storage.status401": "not authorized (401) – check the credentials",
@@ -274,6 +275,7 @@ export const en = {
 	"files.delete.title": "Delete from storage?",
 	"files.delete.text": "\"{name}\" will be deleted from your storage and its link removed from this note. This cannot be undone.",
 	"files.delete.others": "Careful: {count} other note(s) use this file too ({notes}); they will show an error afterwards.",
+	"files.delete.othersTrash": "{count} other note(s) use this file too ({notes}); the next one that shows it brings it back from the trash.",
 	"files.delete.confirm": "Delete",
 	"files.deleted": "Keyhole: \"{name}\" deleted.",
 	"files.delete.trashText": "\"{name}\" will be moved to the trash in your storage and its link removed from this note. A device that still needs the file brings it back on its own.",
@@ -395,6 +397,7 @@ export const en = {
 	"settings.trash.days.desc": "Counted from the day a file was moved to the trash. At least {min} days.",
 	"settings.trash.empty": "Empty trash",
 	"settings.trash.empty.desc": "Shows how much is in the trash and lets you delete it for good.",
+	"trash.conflict": "a different file with this name is in place; both kept",
 	"trash.nothing": "Keyhole: the trash is empty.",
 	"trash.confirm.title": "Empty the trash?",
 	"trash.confirm.text":

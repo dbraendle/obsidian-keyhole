@@ -20,6 +20,9 @@ export async function copyObject(send: Send, creds: Credentials, bucket: string,
 		method: "PUT",
 		headers: await signHeaders(creds, { method: "PUT", url: toUrl, headers, payloadHash: EMPTY_SHA256 }),
 	});
-	// S3 can answer 200 and still report a failure in the body.
-	if (/<Error\b/i.test(res.text)) throw new Error(tag(res.text, "Message") ?? "The storage could not copy the file");
+	// S3 can answer 200 and still report a failure in the body. Only a CopyObjectResult
+	// confirms the copy: the caller deletes the source afterwards.
+	if (/<Error\b/i.test(res.text) || !/<CopyObjectResult\b/i.test(res.text)) {
+		throw new Error(tag(res.text, "Message") ?? "The storage did not confirm the copy");
+	}
 }

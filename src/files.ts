@@ -9,7 +9,7 @@ import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
-import { listTrash, moveObject, moveToTrash, planTrash, trashEntries, type TrashEntry } from "./trash";
+import { listTrash, moveToTrash, planTrash, relocate, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
 
 export interface FilesContext {
 	app: App;
@@ -20,10 +20,15 @@ export interface FilesContext {
 	uploader: Uploader;
 	/** Encryption is on and this device has the vault's key. */
 	canEncrypt: () => boolean;
+	/** Brings missing files back from the trash; told to forget its caches when the trash changes. */
+	healer: TrashHealer;
 }
 
 /** Files uploaded more recently than this are never offered for clean-up: other devices may not have synced the notes that use them yet. */
 export const CLEANUP_GRACE_DAYS = 7;
+
+/** Files whose text may hold Keyhole links: clean-up and emptying the trash look into all of them. */
+const LINKING_EXTENSIONS = new Set(["md", "canvas", "txt", "excalidraw", "html", "htm", "json", "base"]);
 
 /** Everything you can do with a single Keyhole file: open, copy, download, bring back, delete – plus note- and vault-wide actions. */
 export class FileActions {
@@ -167,7 +172,9 @@ export class FileActions {
 		const trash = this.ctx.settings().trashEnabled;
 		const text =
 			t(trash ? "files.delete.trashText" : "files.delete.text", { name: displayName(ref) }) +
-			(others.length ? ` ${t("files.delete.others", { count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })}` : "");
+			(others.length
+				? ` ${t(trash ? "files.delete.othersTrash" : "files.delete.others", { count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })}`
+				: "");
 		new ConfirmModal(this.ctx.app, t("files.delete.title"), text, t("files.delete.confirm"), async () => {
 			try {
 				await this.removeFromStorage(ref.key);
@@ -191,6 +198,7 @@ export class FileActions {
 		const settings = this.ctx.settings();
 		if (settings.trashEnabled) await moveToTrash(this.ctx.backend(), key, normalizePrefix(settings.keyPrefix));
 		else await this.ctx.backend().delete(key);
+		this.ctx.healer.forget();
 	}
 
 	/** What is in this vault's trash. */
@@ -200,18 +208,23 @@ export class FileActions {
 
 	/**
 	 * Deletes files from the trash for good: those older than `minDays` (0: all). Files a note
-	 * in this vault still links are put back instead. Failures are collected, not thrown.
+	 * in this vault still links are put back instead, and copies whose file is back in place
+	 * but differs are kept. Failures are collected, not thrown.
 	 */
 	async emptyTrash(minDays: number): Promise<{ removed: number; restored: number; failed: string[] }> {
 		const backend = this.ctx.backend();
-		const [entries, referenced] = await Promise.all([this.trashContents(), this.referencedKeys()]);
-		const plan = planTrash(entries, referenced, Date.now(), minDays);
-		const failed: string[] = [];
+		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+		const [objects, referenced] = await Promise.all([this.listOrNothing(prefix), this.referencedKeys()]);
+		const entries = trashEntries(objects, prefix);
+		const inTrash = new Set(entries.map((e) => e.key));
+		const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.size]));
+		const plan = planTrash(entries, referenced, inPlace, Date.now(), minDays);
+		const failed = plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`);
 		let restored = 0;
 		let removed = 0;
 		for (const e of plan.restore) {
 			try {
-				await moveObject(backend, e.key, e.original);
+				await relocate(backend, e.key, e.original, "copy");
 				restored++;
 			} catch (err) {
 				failed.push(`${e.original} (${messageOf(err)})`);
@@ -225,7 +238,17 @@ export class FileActions {
 				failed.push(`${e.original} (${messageOf(err)})`);
 			}
 		}
+		this.ctx.healer.forget();
 		return { removed, restored, failed };
+	}
+
+	private async listOrNothing(prefix: string): Promise<StoredObject[]> {
+		try {
+			return await this.ctx.backend().list(prefix);
+		} catch (err) {
+			if ((err as { status?: number }).status === 404) return [];
+			throw err;
+		}
 	}
 
 	/** "Empty trash" by hand: shows what is there and asks before deleting anything for good. */
@@ -260,14 +283,16 @@ export class FileActions {
 	/** Collects the keys all notes and canvases in this vault refer to. */
 	async referencedKeys(): Promise<Set<string>> {
 		const { vault } = this.ctx.app;
-		const alias = this.ctx.settings().alias;
 		const keys = new Set<string>();
-		const files = vault.getFiles().filter((f) => f.extension === "md" || f.extension === "canvas");
+		// Generous on purpose: this decides what may be removed. Any storage name counts (a link
+		// written before the name was changed still means this file), and so do text formats
+		// besides notes and canvases.
+		const files = vault.getFiles().filter((f) => LINKING_EXTENSIONS.has(f.extension));
 		for (const file of files) {
 			const text = await vault.cachedRead(file);
 			for (const m of text.matchAll(/keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi)) {
 				const ref = parseUrl(m[0]);
-				if (ref && ref.alias === alias) keys.add(ref.key);
+				if (ref) keys.add(ref.key);
 			}
 		}
 		return keys;

@@ -107,11 +107,13 @@ Deleting a link does not delete the file. **Clean up storage** compares your sto
 
 Keyhole can never know for sure that a file is no longer needed. It only sees the notes on the device it runs on. A phone that has not synced for months, a laptop that was off, or a script that writes notes while Obsidian is closed may all still link a file that looks unused here. A file deleted from the storage is gone for every one of them.
 
-So Keyhole does not delete files right away. **Removing a file (clean-up, or "Delete from storage" in a note) moves it to the trash**: the folder `trash/<date>/` in your storage, under this vault's key prefix. Then:
+So Keyhole does not delete files right away. **Removing a file (clean-up, or "Delete from storage" in a note) moves it to the trash**: the folder `trash/<date>/` in your storage, next to the file (under the key prefix it was uploaded with). Then:
 
-- **Files come back on their own.** When a device needs a file that is in the trash (a note shows it, a video plays it), Keyhole moves it back to where it was. The old phone that syncs after months just works.
-- **Only emptying the trash deletes for good.** "Empty trash" (settings, or in clean-up) shows how much is there and asks first. Files that a note in this vault still links are put back instead of deleted.
+- **Files come back on their own.** When a device needs a file that is in the trash (a note shows it, a video plays it), Keyhole brings it back to where it was. The old phone that syncs after months just works. On storage that can only copy (S3, servers without the move request), the copy in the trash stays until the trash is emptied, so two devices working on the same file at the same moment can never remove both copies.
+- **Only emptying the trash deletes for good.** "Empty trash" (settings, or in clean-up) shows how much is there and asks first. Files that a link in this vault still points to are put back instead of deleted. Keyhole looks for links in notes, canvases and other text files (`.txt`, `.excalidraw`, `.json`, `.html`, Bases), under any storage name. Files in hidden folders (starting with a dot) are not seen by Obsidian, so links there do not count. If a different file with the same name is back in place, both are kept and you are told.
 - **Emptying automatically is possible, but off by default.** You can turn it on and choose after how many days (at least 30, counted from the day a file went into the trash). It runs at most once a day per device, about an hour after Obsidian starts, and also puts back every file a note here still links. Think of it as "after this long, I accept that a device which has not synced since loses these files".
+
+Moving never replaces a file: if something is already at the target, Keyhole only treats it as the same file when it really is (the Keyhole server compares the bytes; WebDAV only the sizes) and otherwise keeps both. The age in the trash is counted from the device's date when the file was moved, so a device with a wrong clock can file it under a wrong day.
 
 The trash can be turned off (settings, "Trash in the storage"). Then removing deletes right away, as in versions before 0.12. If several vaults share one storage, give each its own key prefix: otherwise they share one trash, and emptying it in one vault can remove a file the other still uses.
 

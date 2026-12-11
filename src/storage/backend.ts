@@ -23,10 +23,18 @@ export interface StorageBackend {
 	list(prefix: string): Promise<StoredObject[]>;
 	delete(key: string): Promise<void>;
 	/**
-	 * Moves an object (into the trash and back). Must never lose the source: it is only
-	 * removed once the copy is in place. Backends without it get copied through this device.
+	 * Moves an object on the storage itself, atomically and never over another file.
+	 * Resolves to true when done (also when the same file was at the target already; the
+	 * source is then gone), false when this storage cannot do it (copy instead).
+	 * Throws a StorageError with status 409 when something else is at the target.
 	 */
-	move?(from: string, to: string): Promise<void>;
+	move?(from: string, to: string): Promise<boolean>;
+	/**
+	 * Copies an object on the storage itself, without downloading it. Resolves to false
+	 * when this storage cannot. Throws a StorageError with status 409 when something else
+	 * is at the target.
+	 */
+	copy?(from: string, to: string): Promise<boolean>;
 }
 
 export interface StoredObject {

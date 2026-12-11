@@ -118,7 +118,7 @@ export class S3Backend implements StorageBackend {
 		return out;
 	}
 
-	async move(from: string, to: string): Promise<void> {
+	async copy(from: string, to: string): Promise<boolean> {
 		const what = t("storage.moveFailed");
 		try {
 			await copyObject((request) => http(request, what), this.creds, this.config.bucket.trim(), from, this.objectUrl(to));
@@ -126,7 +126,7 @@ export class S3Backend implements StorageBackend {
 			if (err instanceof StorageError) throw err;
 			throw new StorageError(`${what}: ${err instanceof Error ? err.message : t("error.unknown")}`);
 		}
-		await this.delete(from);
+		return true;
 	}
 
 	async delete(key: string): Promise<void> {

@@ -7,8 +7,9 @@ export class MemoryBackend implements StorageBackend {
 	now = 1_000_000;
 	/** Every call fails (offline). */
 	fail = false;
-	/** Set to give the backend its own move (like S3 and WebDAV). */
-	move?: (from: string, to: string) => Promise<void>;
+	/** Set to give the backend its own move or copy (like WebDAV, the Keyhole server, S3). */
+	move?: (from: string, to: string) => Promise<boolean>;
+	copy?: (from: string, to: string) => Promise<boolean>;
 
 	private check(): void {
 		if (this.fail) throw new Error("offline");

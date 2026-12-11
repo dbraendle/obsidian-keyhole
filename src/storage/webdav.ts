@@ -133,23 +133,45 @@ export class HttpBackend implements StorageBackend {
 		return out;
 	}
 
-	async move(from: string, to: string): Promise<void> {
+	async move(from: string, to: string): Promise<boolean> {
 		if (this.config.keyholeServer) return this.moveOnKeyholeServer(from, to);
-		const request = {
-			url: this.url(from),
-			method: "MOVE",
-			headers: { Authorization: this.authHeader, Destination: this.url(to), Overwrite: "F" },
-		};
+		return this.davTransfer("MOVE", from, to);
+	}
+
+	async copy(from: string, to: string): Promise<boolean> {
+		if (this.config.keyholeServer) return false;
+		return this.davTransfer("COPY", from, to);
+	}
+
+	/**
+	 * WebDAV MOVE/COPY with Overwrite "F": never replace a file. If the target exists, it only
+	 * counts as the same file when the sizes match (WebDAV cannot compare content); then a
+	 * MOVE drops the source. Anything else is a conflict and changes nothing.
+	 */
+	private async davTransfer(method: "MOVE" | "COPY", from: string, to: string): Promise<boolean> {
 		// Servers disagree on how they report a missing target folder (409, rclone: 403),
-		// so the folders are created first. Overwrite "F": never replace a file silently.
+		// so the folders are created first.
 		await this.createFolders(to);
 		try {
-			await http(request, t("storage.moveFailed"));
+			await http(
+				{ url: this.url(from), method, headers: { Authorization: this.authHeader, Destination: this.url(to), Overwrite: "F" } },
+				t("storage.moveFailed"),
+			);
+			return true;
 		} catch (err) {
-			if (!(err instanceof StorageError) || err.status !== 412) throw err;
-			// The target exists already. Keys are content-addressed, so it holds the same file.
-			await this.delete(from);
+			const status = err instanceof StorageError ? err.status : undefined;
+			if (status === 404) throw err;
+			if (status !== 412) return false; // e.g. 405/501, or a proxy that mangles Destination: copy instead
 		}
+		if (!(await this.sameSize(from, to))) throw new StorageError(t("storage.moveConflict"), 409);
+		if (method === "MOVE") await this.delete(from);
+		return true;
+	}
+
+	private async sameSize(a: string, b: string): Promise<boolean> {
+		const sizeOf = async (key: string) => (await this.list(key)).find((o) => o.key === key)?.size;
+		const [sa, sb] = await Promise.all([sizeOf(a), sizeOf(b)]);
+		return sa !== undefined && sa === sb;
 	}
 
 	/** Set once the Keyhole server answered that it does not know MOVE (before 0.8). */
@@ -157,26 +179,25 @@ export class HttpBackend implements StorageBackend {
 
 	/**
 	 * Keyhole server 0.8+ moves on its own disk, so a large video never passes through the
-	 * phone. Older servers (or a proxy that refuses the method) get the file copied through
-	 * this device instead.
+	 * phone, and settles an occupied target itself (204: same bytes, 409: something else).
+	 * Older servers (405) or a proxy that refuses the method: false, so the file is copied
+	 * through this device instead.
 	 */
-	private async moveOnKeyholeServer(from: string, to: string): Promise<void> {
-		if (!this.serverCannotMove) {
-			try {
-				await http(
-					{ url: this.url(from), method: "MOVE", headers: { Authorization: this.authHeader, "X-Keyhole-Destination": encodeKeyPath(to) } },
-					t("storage.moveFailed"),
-				);
-				return;
-			} catch (err) {
-				const status = err instanceof StorageError ? err.status : undefined;
-				// The target exists already. Keys are content-addressed, so it holds the same file.
-				if (status === 412) return this.delete(from);
-				if (status === 405 || status === 501) this.serverCannotMove = true;
-			}
+	private async moveOnKeyholeServer(from: string, to: string): Promise<boolean> {
+		if (this.serverCannotMove) return false;
+		try {
+			await http(
+				{ url: this.url(from), method: "MOVE", headers: { Authorization: this.authHeader, "X-Keyhole-Destination": encodeKeyPath(to) } },
+				t("storage.moveFailed"),
+			);
+			return true;
+		} catch (err) {
+			const status = err instanceof StorageError ? err.status : undefined;
+			if (status === 404) throw err;
+			if (status === 409) throw new StorageError(t("storage.moveConflict"), 409);
+			if (status === 405 || status === 501) this.serverCannotMove = true;
+			return false;
 		}
-		await this.put(to, await this.get(from), "application/octet-stream");
-		await this.delete(from);
 	}
 
 	async delete(key: string): Promise<void> {

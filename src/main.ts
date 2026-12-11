@@ -18,7 +18,7 @@ import { LocalAttachmentHint } from "./hint";
 import { initLanguage, t } from "./i18n";
 import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, S3_SECRET_ID } from "./secrets";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
-import { MIN_TRASH_DAYS, restoreFromTrash } from "./trash";
+import { MIN_TRASH_DAYS, TrashHealer } from "./trash";
 
 const MB = 1024 * 1024;
 const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
@@ -31,6 +31,11 @@ const HOUR_MS = 3600 * 1000;
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
+	/** Brings missing files back from the trash in the storage. */
+	readonly healer = new TrashHealer(
+		() => this.getBackend(),
+		() => this.settings.keyPrefix,
+	);
 	private backend: StorageBackend | null = null;
 	private cache!: FileCache;
 	private resolver!: Resolver;
@@ -60,7 +65,7 @@ export default class KeyholePlugin extends Plugin {
 				streamLargeMedia: this.settings.streamLargeMedia,
 			}),
 			() => this.keyForReading(),
-			(key) => restoreFromTrash(this.getBackend(), key, this.settings.keyPrefix),
+			(key) => this.healer.restore(key),
 		);
 		this.renderer = new Renderer(this.resolver, (message) => this.reportError(message));
 		this.renderer.setAlias(this.settings.alias);
@@ -83,6 +88,7 @@ export default class KeyholePlugin extends Plugin {
 			renderer: this.renderer,
 			uploader,
 			canEncrypt: () => this.settings.e2eEnabled && this.keyMatches,
+			healer: this.healer,
 		});
 		this.openOverview = () =>
 			new OverviewModal({
@@ -310,6 +316,7 @@ export default class KeyholePlugin extends Plugin {
 	/** Called by the settings tab after every change. */
 	onSettingsChanged(): void {
 		this.backend = null;
+		this.healer.forget();
 		this.resolver.reset();
 		this.renderer.setAlias(this.settings.alias);
 		this.renderer.retryFailed();
