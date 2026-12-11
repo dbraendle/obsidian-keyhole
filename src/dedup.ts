@@ -102,8 +102,6 @@ export class ContentIndex {
 	constructor(
 		private readonly backend: () => StorageBackend,
 		private readonly prefix: () => string,
-		/** Brings a missing file back (from the trash). Resolves to false if it cannot. */
-		private readonly recover: (key: string) => Promise<boolean> = () => Promise.resolve(false),
 	) {}
 
 	/** Key of a stored file with this content, or null. Never throws: a failed look-up means "upload it". */
@@ -118,8 +116,6 @@ export class ContentIndex {
 				const target = await this.verified(backend, o.key, id, vaultKey);
 				if (!target) continue;
 				if (await exists(backend, target)) return target;
-				// The file is in the trash: bring it back rather than uploading it again.
-				if (await this.recover(target)) return target;
 			}
 			return null;
 		} catch {
@@ -131,7 +127,7 @@ export class ContentIndex {
 	private async verified(backend: StorageBackend, key: string, id: string, vaultKey: Uint8Array<ArrayBuffer> | null): Promise<string | null> {
 		const pointer = parsePointer(new TextDecoder().decode(await backend.get(key)));
 		const prefix = normalizePrefix(this.prefix());
-		// Only ever lead to a Keyhole upload of this vault, never to a pointer, the trash or other files.
+		// Only ever lead to a Keyhole upload of this vault, never to a pointer, a mark or other files.
 		if (!pointer || !isUploadKey(pointer.target, prefix)) return null;
 		// The name must match the target, or clean-up could not tell when it leads nowhere.
 		if (parsePointerKey(key, prefix)?.tag !== tagOf(pointer.target)) return null;
@@ -169,13 +165,13 @@ async function listOrNothing(backend: StorageBackend, prefix: string): Promise<S
 }
 
 /**
- * Pointers in a listing whose target cannot exist: no object in the listing (in place or in
- * the trash) carries their tag. Needs no reads, so emptying the trash can sweep them every
- * time, also those left behind by older versions or by deletes outside Keyhole.
+ * Pointers in a listing whose target cannot exist: no object in the listing carries their
+ * tag. Needs no reads, so deleting marked files can sweep them every time, also those left
+ * behind by older versions or by deletes outside Keyhole.
  */
-export function danglingPointers(objects: StoredObject[], prefix: string, trashOriginals: string[]): string[] {
+export function danglingPointers(objects: StoredObject[], prefix: string): string[] {
 	const tags = new Set<string>();
-	for (const key of [...objects.map((o) => o.key), ...trashOriginals]) {
+	for (const key of objects.map((o) => o.key)) {
 		if (isPointerKey(key, prefix)) continue;
 		const tag = tagOf(key);
 		if (tag) tags.add(tag);

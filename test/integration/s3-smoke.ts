@@ -11,7 +11,6 @@ import { EMPTY_SHA256, presignUrl, signHeaders } from "../../src/storage/sigv4";
 import { sha256Hex } from "../../src/crypto";
 import { parseS3List } from "../../src/storage/listing";
 import { multipartUpload, type Send } from "../../src/storage/multipart";
-import { copyObject } from "../../src/storage/s3-copy";
 import { sha256HexOfBlob } from "../../src/sha256";
 import { blobSource } from "../../src/storage/source";
 
@@ -87,28 +86,3 @@ const same = (await sha256HexOfBlob(await bigBack.blob())) === (await sha256Hex(
 console.log("multipart:", bigBack.status, same ? "content ok" : "CONTENT MISMATCH");
 await call("DELETE", `/${bucket}/${bigKey}`);
 if (!bigBack.ok || !same) process.exit(1);
-
-// CopyObject (moving into the trash and back): server-side copy, the source stays until deleted.
-const copyFrom = "2026/11/0123456789abcdef-copy source ä.txt";
-const copyTo = `trash/2026-12-11/${copyFrom}`;
-const enc = (k: string) => k.split("/").map(encodeURIComponent).join("/");
-const copyContent = new TextEncoder().encode(`keyhole copy ${new Date().toISOString()}`);
-await call("PUT", `/${bucket}/${enc(copyFrom)}`, copyContent, "text/plain");
-await copyObject(send, creds, bucket, copyFrom, new URL(`${endpoint}/${bucket}/${enc(copyTo)}`));
-const copied = await call("GET", `/${bucket}/${enc(copyTo)}`);
-const copiedText = await copied.text();
-const sourceStill = await call("GET", `/${bucket}/${enc(copyFrom)}`);
-console.log("copy:", copied.status, copiedText === new TextDecoder().decode(copyContent) ? "content ok" : "CONTENT MISMATCH", "source:", sourceStill.status);
-// Conditional copy onto the occupied target: AWS refuses (412) since 2025-10; storages that
-// ignore the condition overwrite, which the plugin guards against by checking first.
-let conditional = "refused (412)";
-try {
-	await copyObject(send, creds, bucket, copyFrom, new URL(`${endpoint}/${bucket}/${enc(copyTo)}`), true);
-	conditional = "ignored: target replaced (the plugin checks first)";
-} catch (err) {
-	if (!String(err).includes("412")) conditional = `other error: ${String(err).slice(0, 120)}`;
-}
-console.log("copy onto an existing target with If-None-Match:", conditional);
-await call("DELETE", `/${bucket}/${enc(copyFrom)}`);
-await call("DELETE", `/${bucket}/${enc(copyTo)}`);
-if (!copied.ok || copiedText !== new TextDecoder().decode(copyContent) || !sourceStill.ok) process.exit(1);

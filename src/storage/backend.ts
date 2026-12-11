@@ -22,29 +22,13 @@ export interface StorageBackend {
 	/** All stored objects whose key starts with prefix. */
 	list(prefix: string): Promise<StoredObject[]>;
 	delete(key: string): Promise<void>;
-	/**
-	 * Moves an object on the storage itself, atomically and never over another file.
-	 * Resolves to true when done (also when the same file was at the target already; the
-	 * source is then gone), false when this storage cannot do it (copy instead).
-	 * Throws a StorageError with status 409 when something else is at the target.
-	 */
-	move?(from: string, to: string): Promise<boolean>;
-	/**
-	 * Copies an object on the storage itself, without downloading it. Resolves to false
-	 * when this storage cannot. Throws a StorageError with status 409 when something else
-	 * is at the target.
-	 */
-	copy?(from: string, to: string): Promise<boolean>;
 	/** The storage's clock (from a response's Date header), or null if it does not tell. */
 	serverTime?(): Promise<number | null>;
 }
 
 export interface StoredObject {
 	key: string;
-	/** Bytes; 0 if the storage did not tell (then `sizeKnown` is false). */
 	size: number;
-	/** False if the storage gave no (valid) size: limits must treat the file as too large. */
-	sizeKnown?: boolean;
 	/** Milliseconds since the epoch; 0 if unknown. */
 	lastModified: number;
 }
@@ -59,12 +43,6 @@ export class StorageError extends Error {
 	}
 }
 
-/** True if the object's size is known and at most `limit`. */
-export function sizeWithin(object: StoredObject | undefined, limit: number): boolean {
-	return object !== undefined && object.sizeKnown !== false && object.size <= limit;
-}
-
-/** The time in a response's Date header, or null. */
 /**
  * The storage's clock: the Date header of any answer to `params`, whatever its status. An error
  * (403 where the credentials may only list under the vault's prefix, 404) carries the time just

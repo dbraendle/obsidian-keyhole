@@ -207,18 +207,6 @@ export class Renderer {
 				media.setAttr("playsinline", "");
 				if (width) media.setAttr("width", width);
 			}
-			// A streamed file is loaded by the player, not by Keyhole: if it is missing
-			// (moved to the trash by another device), bring it back once and try again.
-			media.addEventListener("error", () => {
-				if (media.dataset.keyholeRecovered) return;
-				media.dataset.keyholeRecovered = "1";
-				void this.resolver
-					.recover(ref.key)
-					.then(async (back) => {
-						if (back) media.setAttr("src", await this.resolver.mediaUrl(ref));
-					})
-					.catch(() => undefined);
-			});
 			this.resolver
 				.mediaUrl(ref)
 				.then((url) => media.setAttr("src", url))

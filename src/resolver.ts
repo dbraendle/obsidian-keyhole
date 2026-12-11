@@ -34,8 +34,8 @@ export class Resolver {
 		private readonly options: () => ResolverOptions,
 		/** The vault's encryption key. Rejects with a readable error if this device does not have it. */
 		private readonly vaultKey: () => Promise<Uint8Array<ArrayBuffer>>,
-		/** Brings a missing file back (from the trash). Resolves to false if it cannot. */
-		private readonly recoverMissing: (key: string) => Promise<boolean> = () => Promise.resolve(false),
+		/** Told about every file shown: one marked for deletion is needed after all (see marks.ts). */
+		private readonly used: (key: string) => void = () => undefined,
 	) {}
 
 	/** Turns stored bytes into the file: decrypts them if the file is encrypted. */
@@ -63,6 +63,7 @@ export class Resolver {
 
 	/** A blob: URL for the file. Downloads it if needed. */
 	async blobUrl(ref: KeyholeRef): Promise<string> {
+		this.used(ref.key);
 		const id = this.cacheId(ref.key);
 		const hit = this.memory.get(id);
 		if (hit) {
@@ -92,6 +93,7 @@ export class Resolver {
 	 * URL if the backend supports it, otherwise a full download.
 	 */
 	async mediaUrl(ref: KeyholeRef): Promise<string> {
+		this.used(ref.key);
 		const id = this.cacheId(ref.key);
 		if (this.memory.has(id) || this.inflight.has(id)) return this.blobUrl(ref);
 		const opts = this.options();
@@ -108,7 +110,7 @@ export class Resolver {
 	async makeOffline(ref: KeyholeRef): Promise<"cached" | "already" | "too-large"> {
 		const id = this.cacheId(ref.key);
 		if (await this.cache.has(id)) return "already";
-		const data = await this.download(ref.key);
+		const data = await this.getBackend().get(ref.key);
 		const opts = this.options();
 		if (data.byteLength > opts.cacheMaxFileBytes) return "too-large";
 		await this.cache.put(id, new Blob([data], { type: mimeOf(typeName(ref)) }), opts.cacheMaxBytes);
@@ -141,26 +143,11 @@ export class Resolver {
 				await this.cache.delete(id).catch(() => undefined);
 			}
 		}
-		const data = await this.download(ref.key);
+		const data = await this.getBackend().get(ref.key);
 		if (opts.cacheEnabled && data.byteLength <= opts.cacheMaxFileBytes) {
 			await this.cache.put(id, new Blob([data], { type: mimeOf(typeName(ref)) }), opts.cacheMaxBytes).catch(() => undefined);
 		}
 		return this.remember(id, await this.open(ref, data));
-	}
-
-	/** Downloads a file; if it is missing, tries to bring it back (from the trash) once. */
-	private async download(key: string): Promise<ArrayBuffer> {
-		try {
-			return await this.getBackend().get(key);
-		} catch (err) {
-			if ((err as { status?: number }).status !== 404 || !(await this.recover(key))) throw err;
-			return this.getBackend().get(key);
-		}
-	}
-
-	/** Brings a missing file back (from the trash), e.g. after a streamed video failed to load. */
-	recover(key: string): Promise<boolean> {
-		return this.recoverMissing(key).catch(() => false);
 	}
 
 	private remember(id: string, blob: Blob): string {

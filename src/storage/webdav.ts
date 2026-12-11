@@ -92,9 +92,7 @@ export class HttpBackend implements StorageBackend {
 
 	async get(key: string): Promise<ArrayBuffer> {
 		const res = await http(
-			// no-cache: the server marks files as immutable, but a file can move to the trash; a
-			// copy from the HTTP cache would hide that, and self-healing would never run.
-			{ url: this.url(key), method: "GET", headers: { Authorization: this.authHeader, "Cache-Control": "no-cache" } },
+			{ url: this.url(key), method: "GET", headers: { Authorization: this.authHeader } },
 			t("storage.downloadFailed"),
 		);
 		return res.arrayBuffer;
@@ -117,7 +115,7 @@ export class HttpBackend implements StorageBackend {
 		const basePath = decodeURIComponent(new URL(this.base).pathname);
 		const out: StoredObject[] = [];
 		const queue = [prefix.replace(/[^/]*$/, "")];
-		// A few folders at a time: a trash with many day folders must not take one round trip each.
+		// A few folders at a time: one round trip per folder adds up on a phone.
 		const walk = async (): Promise<void> => {
 			for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) await this.listFolder(folder, prefix, basePath, queue, out);
 		};
@@ -144,70 +142,7 @@ export class HttpBackend implements StorageBackend {
 			// Only folders that can hold keys under the prefix ("index/ab" skips index/cd…).
 			if (entry.collection) {
 				if (`${key}/`.startsWith(prefix) || prefix.startsWith(`${key}/`)) queue.push(`${key}/`);
-			} else if (key.startsWith(prefix)) out.push({ key, size: entry.size, sizeKnown: entry.sizeKnown, lastModified: entry.lastModified });
-		}
-	}
-
-	async move(from: string, to: string): Promise<boolean> {
-		if (this.config.keyholeServer) return this.moveOnKeyholeServer(from, to);
-		return this.davTransfer("MOVE", from, to);
-	}
-
-	async copy(from: string, to: string): Promise<boolean> {
-		if (this.config.keyholeServer) return false;
-		return this.davTransfer("COPY", from, to);
-	}
-
-	/**
-	 * WebDAV MOVE/COPY with Overwrite "F": never replace a file. An occupied target is a
-	 * conflict (409) and changes nothing; WebDAV cannot tell whether it holds the same bytes.
-	 * Only "the server does not do this" (405/501, or 502 from a proxy that mangles
-	 * Destination) falls back to copying through the device.
-	 */
-	private async davTransfer(method: "MOVE" | "COPY", from: string, to: string): Promise<boolean> {
-		// Servers disagree on how they report a missing target folder (409, rclone: 403),
-		// so the folders are created first.
-		await this.createFolders(to);
-		try {
-			await http(
-				{ url: this.url(from), method, headers: { Authorization: this.authHeader, Destination: this.url(to), Overwrite: "F" } },
-				t("storage.moveFailed"),
-			);
-			return true;
-		} catch (err) {
-			const status = err instanceof StorageError ? err.status : undefined;
-			if (status === 412) throw new StorageError(t("storage.moveConflict"), 409);
-			if (status === 405 || status === 501 || status === 502) return false;
-			throw err;
-		}
-	}
-
-	/** Set once the Keyhole server answered that it does not know MOVE (before 0.8). */
-	private serverCannotMove = false;
-
-	/**
-	 * Keyhole server 0.8+ moves on its own disk, so a large video never passes through the
-	 * phone, and settles an occupied target itself (204: same bytes, 409: something else).
-	 * Older servers (405) or a proxy that refuses the method: false, so the file is copied
-	 * through this device instead.
-	 */
-	private async moveOnKeyholeServer(from: string, to: string): Promise<boolean> {
-		if (this.serverCannotMove) return false;
-		try {
-			await http(
-				{ url: this.url(from), method: "MOVE", headers: { Authorization: this.authHeader, "X-Keyhole-Destination": encodeKeyPath(to) } },
-				t("storage.moveFailed"),
-			);
-			return true;
-		} catch (err) {
-			const status = err instanceof StorageError ? err.status : undefined;
-			if (status === 409) throw new StorageError(t("storage.moveConflict"), 409);
-			// Only "this server does not know MOVE" copies through the device; a network error,
-			// 401 or 5xx must not make a phone download a whole video. 405: a server before 0.8
-			// (remembered); 501: this one file sits across file systems (not remembered).
-			if (status === 405) this.serverCannotMove = true;
-			if (status === 405 || status === 501) return false;
-			throw err;
+			} else if (key.startsWith(prefix)) out.push({ key, size: entry.size, lastModified: entry.lastModified });
 		}
 	}
 

@@ -55,8 +55,8 @@ export interface KeyholeSettings {
 	editMaxHeightPercent: number;
 	fallbackToLocal: boolean;
 
-	/** "Empty trash" deletes entries at least this many days old; never fewer than MIN_TRASH_DAYS. */
-	trashEmptyDays: number;
+	/** "Delete marked files" deletes files marked at least this many days ago; never fewer than MIN_MARK_DAYS. */
+	deleteMarkedDays: number;
 
 	/** Encrypt new uploads. Reading encrypted files only needs the key on the device. */
 	e2eEnabled: boolean;
@@ -115,7 +115,7 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	editMaxHeightPercent: 50,
 	fallbackToLocal: true,
 
-	trashEmptyDays: 30,
+	deleteMarkedDays: 30,
 
 	e2eEnabled: false,
 	e2eFingerprint: "",

@@ -1,7 +1,7 @@
 import { Modal, Notice, PluginSettingTab, Setting, type App, type SettingDefinitionItem } from "obsidian";
 import { exportVaultKey, generateVaultKey, importVaultKey } from "./e2e/format";
 import { t } from "./i18n";
-import { MIN_TRASH_DAYS } from "./trash";
+import { MIN_MARK_DAYS } from "./marks";
 import type KeyholePlugin from "./main";
 import type { ToolbarMode } from "./toolbar";
 import { bindingId, checkBinding, HTTP_SECRET_ID, S3_SECRET_ID } from "./secrets";
@@ -210,17 +210,17 @@ export class KeyholeSettingTab extends PluginSettingTab {
 			},
 			{
 				type: "group",
-				heading: t("settings.trash"),
+				heading: t("settings.marks"),
 				items: [
 					{
-						name: t("settings.trash.days"),
-						desc: t("settings.trash.days.desc", { min: MIN_TRASH_DAYS }),
-						control: { type: "number", key: "trashEmptyDays", min: MIN_TRASH_DAYS, max: 3650 },
+						name: t("settings.marks.days"),
+						desc: t("settings.marks.days.desc", { min: MIN_MARK_DAYS }),
+						control: { type: "number", key: "deleteMarkedDays", min: MIN_MARK_DAYS, max: 3650 },
 					},
 					{
-						name: t("settings.trash.empty"),
-						desc: t("settings.trash.empty.desc"),
-						action: () => void this.plugin.files.confirmEmptyTrash(),
+						name: t("settings.marks.delete"),
+						desc: t("settings.marks.delete.desc"),
+						action: () => void this.plugin.files.confirmDeleteMarked(),
 					},
 				],
 			},

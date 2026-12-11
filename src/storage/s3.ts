@@ -2,7 +2,6 @@ import { sha256Hex } from "../crypto";
 import { encodeKeyPath, http, serverDate, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseS3List } from "./listing";
 import { multipartUpload } from "./multipart";
-import { copyObject } from "./s3-copy";
 import type { ByteSource } from "./source";
 import { presignUrl, signHeaders, type Credentials } from "./sigv4";
 import { t } from "../i18n";
@@ -80,9 +79,7 @@ export class S3Backend implements StorageBackend {
 			headers: {},
 			payloadHash: await sha256Hex(""),
 		});
-		// no-cache (not signed, so any storage accepts it): a copy from the HTTP cache would hide
-		// that a file went to the trash, and self-healing would never run.
-		const res = await http({ url: url.toString(), method: "GET", headers: { ...headers, "cache-control": "no-cache" } }, t("storage.downloadFailed"));
+		const res = await http({ url: url.toString(), method: "GET", headers }, t("storage.downloadFailed"));
 		return res.arrayBuffer;
 	}
 
@@ -120,28 +117,10 @@ export class S3Backend implements StorageBackend {
 		return out;
 	}
 
-	/** Copies on the storage, never over an existing object (409 if something is there). */
-	async copy(from: string, to: string): Promise<boolean> {
-		const what = t("storage.moveFailed");
-		const conflict = () => new StorageError(t("storage.moveConflict"), 409);
-		// Checked first for storages that ignore the condition below.
-		if ((await this.list(to)).some((o) => o.key === to)) throw conflict();
-		const send = (request: Parameters<typeof http>[0]) => http(request, what);
-		try {
-			await copyObject(send, this.creds, this.config.bucket.trim(), from, this.objectUrl(to), true);
-		} catch (err) {
-			const status = err instanceof StorageError ? err.status : undefined;
-			if (status === 412) throw conflict();
-			// A storage that rejects the condition (501, or 400 from some S3 clones) is not retried
-			// without it: that could replace a target created in the meantime. Copy through the
-			// device instead, which checks the target first.
-			if (status === 501 || status === 400) return false;
-			if (err instanceof StorageError) throw err;
-			throw new StorageError(`${what}: ${err instanceof Error ? err.message : t("error.unknown")}`);
-		}
-		return true;
-	}
-
+	/**
+	 * The storage's clock, from the Date header of any answer (also a 403 where the credentials
+	 * may only list under the vault's prefix).
+	 */
 	async serverTime(): Promise<number | null> {
 		const url = this.bucketUrl();
 		url.searchParams.set("list-type", "2");

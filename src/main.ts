@@ -18,7 +18,7 @@ import { LocalAttachmentHint } from "./hint";
 import { initLanguage, t } from "./i18n";
 import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, S3_SECRET_ID } from "./secrets";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
-import { TrashHealer } from "./trash";
+import { MarkKeeper } from "./marks";
 
 const MB = 1024 * 1024;
 const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
@@ -28,18 +28,11 @@ const SETUP_SEEN_KEY = "keyhole-setup-seen";
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
-	/** Brings missing files back from the trash in the storage. */
-	readonly healer = new TrashHealer(
+	/** Takes back marks for deletion of files this device shows (see marks.ts). */
+	readonly keeper = new MarkKeeper(
 		() => this.getBackend(),
 		() => this.settings.keyPrefix,
-		() => Date.now(),
-		() => this.maxDeviceCopyBytes(),
 	);
-
-	/** Phones run out of memory copying large files through themselves; desktops do not. */
-	maxDeviceCopyBytes(): number {
-		return Platform.isMobile ? 100 * MB : Number.POSITIVE_INFINITY;
-	}
 	private backend: StorageBackend | null = null;
 	private cache!: FileCache;
 	private resolver!: Resolver;
@@ -69,7 +62,7 @@ export default class KeyholePlugin extends Plugin {
 				streamLargeMedia: this.settings.streamLargeMedia,
 			}),
 			() => this.keyForReading(),
-			(key) => this.healer.restore(key),
+			(key) => this.keeper.used(key),
 		);
 		this.renderer = new Renderer(this.resolver, (message) => this.reportError(message));
 		this.renderer.setAlias(this.settings.alias);
@@ -80,7 +73,6 @@ export default class KeyholePlugin extends Plugin {
 			backend: () => this.getBackend(),
 			resolver: this.resolver,
 			encryptionKey: () => this.keyForUploads(),
-			recover: (key) => this.healer.restore(key),
 		});
 
 		const migrator = new Migrator({ app: this.app, settings: () => this.settings, uploader });
@@ -93,10 +85,7 @@ export default class KeyholePlugin extends Plugin {
 			renderer: this.renderer,
 			uploader,
 			canEncrypt: () => this.settings.e2eEnabled && this.keyMatches,
-			healer: this.healer,
-			saveSettings: () => this.saveSettings(),
-			readKey: () => this.keyForReading(),
-			maxDeviceCopyBytes: () => this.maxDeviceCopyBytes(),
+			keeper: this.keeper,
 		});
 		this.openOverview = () =>
 			new OverviewModal({
@@ -322,7 +311,7 @@ export default class KeyholePlugin extends Plugin {
 	/** Called by the settings tab after every change. */
 	onSettingsChanged(): void {
 		this.backend = null;
-		this.healer.forget();
+		this.keeper.forget();
 		this.resolver.reset();
 		this.renderer.setAlias(this.settings.alias);
 		this.renderer.retryFailed();

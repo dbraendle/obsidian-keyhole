@@ -7,9 +7,6 @@ export class MemoryBackend implements StorageBackend {
 	now = 1_000_000;
 	/** Every call fails (offline). */
 	fail = false;
-	/** Set to give the backend its own move or copy (like WebDAV, the Keyhole server, S3). */
-	move?: (from: string, to: string) => Promise<boolean>;
-	copy?: (from: string, to: string) => Promise<boolean>;
 	/** Set to give the backend a clock (the real backends read the storage's Date header). */
 	serverTime?: () => Promise<number | null>;
 
@@ -48,23 +45,4 @@ export class MemoryBackend implements StorageBackend {
 
 export function bytes(text: string): ArrayBuffer {
 	return new TextEncoder().encode(text).buffer;
-}
-
-/** A fixed copy id for trash entries a test puts in place itself (format: 9 + 8 base-36 characters). */
-export const SEED_ID = "000000001-seed0001";
-
-/** Where `key` (an upload key, with its own prefix) lies in the trash of `day` under copy id `id`. */
-export function trashed(day: string, key: string, id = SEED_ID): string {
-	const m = /^(.*?)(\d{4})\/(\d{2})\/([^/]+)$/.exec(key);
-	if (!m) throw new Error(`not an upload key: ${key}`);
-	return `${m[1]}trash/${day}/${m[2]}-${m[3]}-${id}-${m[4]}`;
-}
-
-/** The trash key a moved file ended up at (its copy id is random), or undefined. */
-export function trashKeyOf(backend: MemoryBackend, original: string): string | undefined {
-	const m = /^(.*?)(\d{4})\/(\d{2})\/([^/]+)$/.exec(original);
-	if (!m) return undefined;
-	const esc = (x = "") => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const re = new RegExp(`^${esc(m[1])}trash/\\d{4}-\\d{2}-\\d{2}/${m[2]}-${m[3]}-[0-9a-z]{9}-[0-9a-z]{8}-${esc(m[4])}$`);
-	return [...backend.objects.keys()].find((k) => re.test(k));
 }

@@ -13,6 +13,7 @@ import type { StorageBackend } from "./storage/backend";
 import { messageOf } from "./render";
 import { prepareImage } from "./image";
 import { contentId, ContentIndex, exists, pointerId, renditionOf, type Preparation } from "./dedup";
+import { unmark } from "./marks";
 import { t } from "./i18n";
 
 export interface UploadContext {
@@ -22,8 +23,6 @@ export interface UploadContext {
 	resolver: Resolver;
 	/** The key to encrypt new uploads with, or null if encryption is off. Rejects if it is on but this device has no key, or not the vault's key. */
 	encryptionKey: () => Promise<Uint8Array<ArrayBuffer> | null>;
-	/** Brings a missing file back from the trash, so a known file is linked instead of uploaded again. */
-	recover?: (key: string) => Promise<boolean>;
 }
 
 export interface StoredFile {
@@ -38,7 +37,7 @@ export class Uploader {
 	private readonly index: ContentIndex;
 
 	constructor(private readonly ctx: UploadContext) {
-		this.index = new ContentIndex(ctx.backend, () => ctx.settings().keyPrefix, ctx.recover);
+		this.index = new ContentIndex(ctx.backend, () => ctx.settings().keyPrefix);
 	}
 
 	handlePaste(evt: ClipboardEvent, editor: Editor, info: MarkdownView | MarkdownFileInfo): void {
@@ -176,7 +175,17 @@ export class Uploader {
 			// Rewriting the pointer marks the file as used again, so clean-up leaves it alone for a
 			// while. If that fails, the file is not protected: upload it instead of linking it.
 			// Checking once more afterwards narrows the window in which another device removes it.
-			if (existing && (await this.index.remember(pointer, existing, vaultKey)) && (await exists(backend, existing).catch(() => false))) {
+			// A file marked for deletion is needed again: take the mark back. If that fails, upload
+			// instead (a new key), so nothing linked from now on is still marked.
+			if (
+				existing &&
+				(await this.index.remember(pointer, existing, vaultKey)) &&
+				(await exists(backend, existing).catch(() => false)) &&
+				(await unmark(backend, existing).then(
+					() => true,
+					() => false,
+				))
+			) {
 				const ref: KeyholeRef = vaultKey ? { alias: settings.alias, key: existing, name: safeName } : { alias: settings.alias, key: existing };
 				// Not primed with this device's bytes: the stored file may be another device's encoding.
 				return { ref, name, bytes: file.size, originalBytes: original.size };
@@ -208,6 +217,8 @@ export class Uploader {
 			await backend.put(ref.key, stored, contentType);
 			await this.ctx.resolver.prime(ref, file, stored);
 		}
+		// The same bytes may have been stored (and marked for deletion) under this key before.
+		await unmark(backend, ref.key);
 		if (pointer) await this.index.remember(pointer, ref.key, vaultKey);
 		return { ref, name, bytes: file.size, originalBytes: original.size };
 	}

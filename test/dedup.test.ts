@@ -14,7 +14,7 @@ import {
 	tagOf,
 } from "../src/dedup";
 import { generateVaultKey } from "../src/e2e/format";
-import { MemoryBackend, trashed } from "./memory-backend";
+import { MemoryBackend } from "./memory-backend";
 
 const ORIGINAL = "ab".repeat(32);
 const settings = { optimizeImages: true, imageMaxEdge: 2560, imageQuality: 85, imageMetadata: "strip" as const };
@@ -172,32 +172,19 @@ describe("recentlyUsedKeys", () => {
 	});
 });
 
-describe("together with the trash", () => {
+describe("pointers next to the files", () => {
 	const target = "2026/11/abababababababab-photo.jpg";
-
-	it("brings a file back from the trash instead of uploading it again", async () => {
-		const backend = new MemoryBackend();
-		const recovered: string[] = [];
-		const index = new ContentIndex(() => backend, () => "", async (key) => {
-			recovered.push(key);
-			await backend.put(key, new ArrayBuffer(3));
-			return true;
-		});
-		await index.remember(ORIGINAL, target, null);
-		expect(await index.find(ORIGINAL, null)).toBe(target);
-		expect(recovered).toEqual([target]);
-	});
 
 	it("finds pointers that lead nowhere from a listing alone", async () => {
 		const backend = new MemoryBackend();
 		const index = new ContentIndex(() => backend, () => "");
 		await backend.put(target, new ArrayBuffer(1));
-		await backend.put(trashed(`2026-12-11`, `2026/10/cdcdcdcdcdcdcdcd-old.jpg`, "000000001-seed0001"), new ArrayBuffer(1));
+		await backend.put("2026/10/cdcdcdcdcdcdcdcd-old.jpg", new ArrayBuffer(1)); // marked for deletion, still in place
+		await backend.put("removed/2026-10-cdcdcdcdcdcdcdcd-old.jpg", new ArrayBuffer(1));
 		await index.remember(ORIGINAL, target, null);
 		await index.remember("1".repeat(64), "2026/10/cdcdcdcdcdcdcdcd-old.jpg", null);
 		await index.remember("2".repeat(64), "2026/09/efefefefefefefef-gone.jpg", null);
-		// A file in the trash keeps its pointer: the caller names the trash originals.
-		expect(danglingPointers(await backend.list(""), "", ["2026/10/cdcdcdcdcdcdcdcd-old.jpg"])).toEqual([pointerKey("", "2".repeat(64), "2026/09/efefefefefefefef-gone.jpg")]);
+		expect(danglingPointers(await backend.list(""), "")).toEqual([pointerKey("", "2".repeat(64), "2026/09/efefefefefefefef-gone.jpg")]);
 	});
 
 	it("refuses a pointer whose name does not match its target", async () => {
