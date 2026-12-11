@@ -6,7 +6,6 @@ import {
 	isValidKey,
 	markdownEmbed,
 	normalizePrefix,
-	reservedPrefix,
 	parseUrl,
 	safeFileName,
 } from "../src/link";
@@ -60,14 +59,6 @@ describe("link format", () => {
 	it("normalizes prefixes", () => {
 		expect(normalizePrefix("")).toBe("");
 		expect(normalizePrefix("a/../b")).toBe("a/b/");
-	});
-
-	it("flags prefixes with a folder Keyhole reserves", () => {
-		expect(reservedPrefix("team/trash/2026-10-01/x/")).toBe(true);
-		expect(reservedPrefix("Index")).toBe(true);
-		expect(reservedPrefix("team/")).toBe(false);
-		expect(reservedPrefix("trashcan/indexes/")).toBe(false);
-		expect(reservedPrefix("")).toBe(false);
 	});
 
 	it("escapes alt text", () => {

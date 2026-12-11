@@ -174,19 +174,6 @@ export function normalizePrefix(prefix: string): string {
 	return segments.length ? `${segments.join("/")}/` : "";
 }
 
-/**
- * Folder names Keyhole uses next to the uploads (the trash and the pointers). A key prefix
- * containing one could make one vault's uploads look like another vault's trash entries.
- */
-const RESERVED_SEGMENTS = new Set(["trash", "index"]);
-
-/** True if this key prefix contains a folder name Keyhole reserves (uploads refuse it). */
-export function reservedPrefix(prefix: string): boolean {
-	return normalizePrefix(prefix)
-		.split("/")
-		.some((s) => RESERVED_SEGMENTS.has(s.toLowerCase()));
-}
-
 /** Escapes text for use as Markdown link text (alt text). */
 export function escapeAltText(text: string): string {
 	return text.replace(/[[\]|\\]/g, "").replace(/\s+/g, " ").trim();

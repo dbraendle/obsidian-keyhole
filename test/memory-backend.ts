@@ -55,5 +55,5 @@ export const SEED_ID = "000000001-seed0001";
 
 /** The trash key a moved file ended up at (its copy id is random), or undefined. */
 export function trashKeyOf(backend: MemoryBackend, original: string): string | undefined {
-	return [...backend.objects.keys()].find((k) => /(^|\/)trash\/\d{4}-\d{2}-\d{2}\/[0-9a-z]{9}-[0-9a-z]{8}\//.test(k) && k.endsWith(`/${original}`));
+	return [...backend.objects.keys()].find((k) => /(^|\/)trash\/\d{4}-\d{2}-\d{2}\//.test(k) && new RegExp(`/${original.replace(/[.]/g, "\\.")}/[0-9a-z]{9}-[0-9a-z]{8}$`).test(k));
 }

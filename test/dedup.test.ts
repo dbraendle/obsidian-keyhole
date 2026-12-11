@@ -192,11 +192,12 @@ describe("together with the trash", () => {
 		const backend = new MemoryBackend();
 		const index = new ContentIndex(() => backend, () => "");
 		await backend.put(target, new ArrayBuffer(1));
-		await backend.put(`trash/2026-12-11/2026/10/cdcdcdcdcdcdcdcd-old.jpg`, new ArrayBuffer(1));
+		await backend.put(`trash/2026-12-11/2026/10/cdcdcdcdcdcdcdcd-old.jpg/000000001-seed0001`, new ArrayBuffer(1));
 		await index.remember(ORIGINAL, target, null);
 		await index.remember("1".repeat(64), "2026/10/cdcdcdcdcdcdcdcd-old.jpg", null);
 		await index.remember("2".repeat(64), "2026/09/efefefefefefefef-gone.jpg", null);
-		expect(danglingPointers(await backend.list(""), "", [])).toEqual([pointerKey("", "2".repeat(64), "2026/09/efefefefefefefef-gone.jpg")]);
+		// A file in the trash keeps its pointer: the caller names the trash originals.
+		expect(danglingPointers(await backend.list(""), "", ["2026/10/cdcdcdcdcdcdcdcd-old.jpg"])).toEqual([pointerKey("", "2".repeat(64), "2026/09/efefefefefefefef-gone.jpg")]);
 	});
 
 	it("refuses a pointer whose name does not match its target", async () => {

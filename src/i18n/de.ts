@@ -210,7 +210,7 @@ export const de: Record<TextKey, string> = {
 	"settings.trashMoved.desc":
 		"Verschiebst du die lokalen Anhänge einer Notiz zu Keyhole, kommen die lokalen Dateien in den Papierkorb (wie unter „Dateien & Links“ eingestellt). Dateien, die andere Notizen noch nutzen, bleiben immer erhalten.",
 	"settings.prefix": "Ordner im Speicher",
-	"settings.prefix.desc": "Optional. Keyhole legt alle Uploads bei deinem Speicheranbieter in diesen Ordner. So bleiben sie getrennt von anderem im selben Speicher, zum Beispiel von einem zweiten Vault. Eine Änderung gilt nur für neue Uploads; bisherige Links funktionieren weiter. Es darf keinen Ordner namens „trash“ oder „index“ enthalten.",
+	"settings.prefix.desc": "Optional. Keyhole legt alle Uploads bei deinem Speicheranbieter in diesen Ordner. So bleiben sie getrennt von anderem im selben Speicher, zum Beispiel von einem zweiten Vault. Eine Änderung gilt nur für neue Uploads; bisherige Links funktionieren weiter.",
 	"settings.dedup": "Jede Datei nur einmal speichern",
 	"settings.dedup.desc":
 		"Vor dem Hochladen fragt Keyhole den Speicher, ob dieselbe Datei schon dort liegt (aus einem anderen Monat, unter anderem Namen oder von einem anderen Gerät), und verlinkt dann diese. Dafür legt es pro Datei einen kleinen Zeiger im Ordner „index“ ab. Die Dateien behalten ihre lesbaren Namen. Klappt die Abfrage nicht, wird die Datei einfach hochgeladen.",
@@ -386,7 +386,8 @@ export const de: Record<TextKey, string> = {
 		"Löscht alte Dateien endgültig aus dem Papierkorb. Keyhole leert den Papierkorb nie von selbst.",
 	"trash.nothingOld": "Keyhole: Im Papierkorb ist nichts älter als {days} Tage.",
 	"trash.noClock": "Dein Speicher nennt seine Uhrzeit nicht, deshalb kann Keyhole nicht sicher sagen, wie alt die Dateien im Papierkorb sind. Es wurde nichts gelöscht. Lösche alte Ordner unter „trash“ in deinem Speicher selbst.",
-	"upload.reservedPrefix": "Das Schlüsselpräfix „{prefix}“ enthält einen Ordner namens „trash“ oder „index“, die Keyhole selbst nutzt. Wähle in den Einstellungen ein anderes Präfix.",
+	"trash.noClockMove": "Dein Speicher hat gerade seine Uhrzeit nicht genannt, deshalb wurde die Datei nicht in den Papierkorb verschoben (der Papierkorb datiert nach der Uhr des Speichers). Versuch es noch einmal.",
+	"trash.settingsChanged": "Keyhole: Die Einstellungen haben sich geändert, während der Dialog offen war (anderer Speicher oder anderes Präfix?). Es wurde nichts geändert; öffne ihn noch einmal.",
 	"trash.pointerLeft": "ein Zeiger einer gelöschten Datei ließ sich nicht entfernen; es wird beim nächsten Mal erneut versucht",
 	"trash.tooLarge": "Diese Datei ({size}) ist zu groß, um über dieses Gerät in den Papierkorb verschoben zu werden: Dein Speicher kann Dateien nicht selbst verschieben. Entferne sie an einem Computer, oder aktualisiere den Keyhole-Server auf 0.8 oder neuer.",
 	"trash.noteUnreadable": "Die Notiz „{path}“ kam in der Zwischenzeit an, ließ sich aber nicht lesen; deshalb wurde nichts weiter entfernt. Versuch es später noch einmal.",

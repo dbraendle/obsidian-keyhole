@@ -70,14 +70,14 @@ describe("emptying the trash: by age only", () => {
 		const recent = await keyFor("recent", "recent.pdf");
 		const fresh = await keyFor("fresh", "fresh.pdf");
 		const { actions, backend } = setup({});
-		await backend.put(`trash/${daysAgo(45)}/${SEED_ID}/${old}`, bytes("old"));
-		await backend.put(`trash/${daysAgo(10)}/${SEED_ID}/${recent}`, bytes("recent"));
-		await backend.put(`trash/${TODAY}/${SEED_ID}/${fresh}`, bytes("fresh"));
+		await backend.put(`trash/${daysAgo(45)}/${old}/${SEED_ID}`, bytes("old"));
+		await backend.put(`trash/${daysAgo(10)}/${recent}/${SEED_ID}`, bytes("recent"));
+		await backend.put(`trash/${TODAY}/${fresh}/${SEED_ID}`, bytes("fresh"));
 		const result = await actions.emptyTrash(0); // asks for 0 days, gets 30
 		expect(result.removed).toBe(1);
-		expect(backend.objects.has(`trash/${daysAgo(45)}/${SEED_ID}/${old}`)).toBe(false);
-		expect(backend.text(`trash/${daysAgo(10)}/${SEED_ID}/${recent}`)).toBe("recent");
-		expect(backend.text(`trash/${TODAY}/${SEED_ID}/${fresh}`)).toBe("fresh");
+		expect(backend.objects.has(`trash/${daysAgo(45)}/${old}/${SEED_ID}`)).toBe(false);
+		expect(backend.text(`trash/${daysAgo(10)}/${recent}/${SEED_ID}`)).toBe("recent");
+		expect(backend.text(`trash/${TODAY}/${fresh}/${SEED_ID}`)).toBe("fresh");
 		expect((await actions.emptyTrash(60)).removed).toBe(0);
 	});
 
@@ -85,17 +85,17 @@ describe("emptying the trash: by age only", () => {
 		const key = await keyFor("photo", "photo.jpg");
 		const { actions, backend } = setup({ "Note.md": `![p](keyhole://main/${key})` });
 		await backend.put(key, bytes("photo"));
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("photo"));
+		await backend.put(`trash/2026-10-01/${key}/${SEED_ID}`, bytes("photo"));
 		await actions.emptyTrash(30);
-		expect(backend.objects.has(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe(false);
+		expect(backend.objects.has(`trash/2026-10-01/${key}/${SEED_ID}`)).toBe(false);
 		expect(backend.text(key)).toBe("photo");
 	});
 
 	it("first puts back a missing file a note here links (from its newest copy), then deletes the old copies", async () => {
 		const key = await keyFor("linked", "linked.pdf");
 		const { actions, backend } = setup({ "Note.md": `[l](keyhole://main/${key})` });
-		await backend.put(`trash/2026-09-01/${SEED_ID}/${key}`, bytes("linked"));
-		await backend.put(`trash/2026-10-01/000000002-seed0002/${key}`, bytes("linked"));
+		await backend.put(`trash/2026-09-01/${key}/${SEED_ID}`, bytes("linked"));
+		await backend.put(`trash/2026-10-01/${key}/000000002-seed0002`, bytes("linked"));
 		const result = await actions.emptyTrash(30);
 		expect(result.restored).toBe(1);
 		expect(backend.text(key)).toBe("linked");
@@ -105,14 +105,14 @@ describe("emptying the trash: by age only", () => {
 	it("keeps the copies of a linked file it could not put back", async () => {
 		const key = await keyFor("stuck", "stuck.pdf");
 		const { actions, backend } = setup({ "Note.md": `[s](keyhole://main/${key})` });
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("stuck"));
+		await backend.put(`trash/2026-10-01/${key}/${SEED_ID}`, bytes("stuck"));
 		const put = backend.put.bind(backend);
 		backend.put = async (k, data) => {
 			if (k === key) throw new Error("quota exceeded");
 			return put(k, data);
 		};
 		const result = await actions.emptyTrash(30);
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("stuck");
+		expect(backend.text(`trash/2026-10-01/${key}/${SEED_ID}`)).toBe("stuck");
 		expect(result.kept.join(" ")).toContain(key);
 		expect(result.removed).toBe(0);
 	});
@@ -129,7 +129,7 @@ describe("emptying the trash: by age only", () => {
 			"nb.ipynb": "{}",
 			"dump.ndjson": `${filler}{"file":"keyhole://main/${ndjson}"}\n`,
 		});
-		for (const [k, v] of [[yaml, "a"], [csv, "sheet"], [ndjson, "export"]] as const) await backend.put(`trash/2026-10-01/${SEED_ID}/${k}`, bytes(v));
+		for (const [k, v] of [[yaml, "a"], [csv, "sheet"], [ndjson, "export"]] as const) await backend.put(`trash/2026-10-01/${k}/${SEED_ID}`, bytes(v));
 		expect((await actions.emptyTrash(30)).restored).toBe(3);
 		expect(backend.text(yaml)).toBe("a");
 		expect(backend.text(csv)).toBe("sheet");
@@ -140,14 +140,14 @@ describe("emptying the trash: by age only", () => {
 		const key = await keyFor("one", "one.pdf");
 		const { actions, backend, vault } = setup({ "Broken.md": "" });
 		vault.unreadable.add("Broken.md");
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("one"));
+		await backend.put(`trash/2026-10-01/${key}/${SEED_ID}`, bytes("one"));
 		await expect(actions.emptyTrash(30)).rejects.toThrow();
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("one");
+		expect(backend.text(`trash/2026-10-01/${key}/${SEED_ID}`)).toBe("one");
 	});
 
 	it("keeps the only copy when putting back hits a conflict but the file is not there (a folder in the way)", async () => {
 		const key = await keyFor("only", "only.pdf");
-		const trashKey = `trash/2026-10-01/${SEED_ID}/${key}`;
+		const trashKey = `trash/2026-10-01/${key}/${SEED_ID}`;
 		const { actions, backend } = setup({ "Note.md": `[o](keyhole://main/${key})` });
 		await backend.put(trashKey, bytes("only"));
 		await backend.put(`${key}/inner.txt`, bytes("x")); // a folder named like the file
@@ -164,32 +164,60 @@ describe("emptying the trash: by age only", () => {
 		const key = await keyFor("old", "old.pdf");
 		const { actions, backend } = setup({});
 		backend.serverTime = async () => null;
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("old"));
+		await backend.put(`trash/2026-10-01/${key}/${SEED_ID}`, bytes("old"));
 		await expect(actions.emptyTrash(30)).rejects.toThrow();
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("old");
+		expect(backend.text(`trash/2026-10-01/${key}/${SEED_ID}`)).toBe("old");
 	});
 
-	it("leaves alone what only looks like a trash entry: another vault's upload under a nested prefix", async () => {
+	it("never takes an upload for a trash entry, whatever the prefix (a 0.11 vault under team/trash/<day>/<id>/team/)", async () => {
 		const { actions, backend } = setup({}, { keyPrefix: "team/" });
-		// Vault B uses the prefix "team/trash/2026-10-01/000000001-seed0001/" (now refused for uploads).
-		const foreign = `team/trash/2026-10-01/${SEED_ID}/${await keyFor("b", "b.jpg")}`;
+		const key = await keyFor("b", "b.jpg");
+		// Vault B (0.11, no checks) uploads with the prefix "team/trash/2026-10-01/000000001-seed0001/team/".
+		const foreign = `team/trash/2026-10-01/${SEED_ID}/team/${key}`;
 		await backend.put(foreign, bytes("b"));
-		const own = `team/trash/2026-10-01/000000002-seed0002/team/${await keyFor("a", "a.jpg")}`;
+		const own = `team/trash/2026-10-01/team/${await keyFor("a", "a.jpg")}/000000002-seed0002`;
 		await backend.put(own, bytes("a"));
+		expect((await actions.trashContents()).map((e) => e.key)).toEqual([own]);
 		await actions.emptyTrash(30);
 		expect(backend.text(foreign)).toBe("b");
 		expect(backend.objects.has(own)).toBe(false);
+		// Self-healing leaves it alone too: vault A's note linking team/<key> does not take B's file.
+		const healer = new TrashHealer(() => backend, () => "team/");
+		expect(await healer.restore(`team/${key}`)).toBe(false);
+		expect(backend.text(foreign)).toBe("b");
+	});
+
+	it("moves nothing to the trash when the storage does not tell its time", async () => {
+		const key = await keyFor("keep", "keep.pdf");
+		const { actions, backend } = setup({});
+		await backend.put(key, bytes("keep"));
+		backend.serverTime = async () => null;
+		await expect(actions.removeFromStorage(key)).rejects.toThrow();
+		expect(backend.text(key)).toBe("keep");
+	});
+
+	it("empties the storage the dialog listed, even if the settings switch storage meanwhile", async () => {
+		const key = await keyFor("old", "old.pdf");
+		const { actions, backend } = setup({});
+		const other = new MemoryBackend();
+		other.serverTime = async () => Date.now();
+		const trashed = `trash/2026-10-01/${key}/${SEED_ID}`;
+		await backend.put(trashed, bytes("A"));
+		await other.put(trashed, bytes("B"));
+		await actions.emptyTrash(30, new Set([trashed]), backend, "");
+		expect(backend.objects.has(trashed)).toBe(false);
+		expect(other.text(trashed)).toBe("B");
 	});
 
 	it("deletes only the entries that were confirmed", async () => {
 		const one = await keyFor("one", "one.pdf");
 		const two = await keyFor("two", "two.pdf");
 		const { actions, backend } = setup({});
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${one}`, bytes("one"));
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${two}`, bytes("two"));
-		const result = await actions.emptyTrash(30, new Set([`trash/2026-10-01/${SEED_ID}/${one}`]));
+		await backend.put(`trash/2026-10-01/${one}/${SEED_ID}`, bytes("one"));
+		await backend.put(`trash/2026-10-01/${two}/${SEED_ID}`, bytes("two"));
+		const result = await actions.emptyTrash(30, new Set([`trash/2026-10-01/${one}/${SEED_ID}`]));
 		expect(result.removed).toBe(1);
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${two}`)).toBe("two");
+		expect(backend.text(`trash/2026-10-01/${two}/${SEED_ID}`)).toBe("two");
 	});
 
 	it("drops pointers of files that exist nowhere, but not fresh ones and not ones whose file still exists", async () => {
@@ -198,8 +226,8 @@ describe("emptying the trash: by age only", () => {
 		const young = await keyFor("c", "c.pdf");
 		const { actions, backend } = setup({ "Note.md": `[a](keyhole://main/${linked})` });
 		const index = new ContentIndex(() => backend, () => "");
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${linked}`, bytes("a"));
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${loose}`, bytes("b"));
+		await backend.put(`trash/2026-10-01/${linked}/${SEED_ID}`, bytes("a"));
+		await backend.put(`trash/2026-10-01/${loose}/${SEED_ID}`, bytes("b"));
 		await index.remember("1".repeat(64), linked, null);
 		await index.remember("2".repeat(64), loose, null);
 		backend.now = Date.now(); // a pointer written just now, for a file the listing does not show (yet)
@@ -216,8 +244,8 @@ describe("self-healing from the trash", () => {
 	it("brings back the later copy of the same day", async () => {
 		const key = await keyFor("v2", "doc.pdf");
 		const { backend } = setup({});
-		await backend.put(`trash/${TODAY}/${SEED_ID}/${key}`, bytes("v1"));
-		await backend.put(`trash/${TODAY}/000000002-seed0002/${key}`, bytes("v2"));
+		await backend.put(`trash/${TODAY}/${key}/${SEED_ID}`, bytes("v1"));
+		await backend.put(`trash/${TODAY}/${key}/000000002-seed0002`, bytes("v2"));
 		const healer = new TrashHealer(() => backend, () => "");
 		expect(await healer.restore(key)).toBe(true);
 		expect(backend.text(key)).toBe("v2");
@@ -237,7 +265,7 @@ describe("removing", () => {
 		await new ContentIndex(() => backend, () => "").remember("3".repeat(64), key, null);
 		await actions.removeFromStorage(key);
 		expect(backend.objects.has(key)).toBe(false);
-		expect([...backend.objects.keys()].some((k) => k.startsWith("trash/") && k.endsWith(key))).toBe(true);
+		expect([...backend.objects.keys()].some((k) => k.startsWith("trash/") && k.includes(`/${key}/`))).toBe(true);
 		expect(backend.objects.has(pointerKey("", "3".repeat(64), key))).toBe(true);
 	});
 });

@@ -3,7 +3,7 @@ import { sha256Hex } from "./crypto";
 import { sha256HexOfBlob } from "./sha256";
 import { MULTIPART_THRESHOLD_BYTES } from "./storage/multipart";
 import { createEncryptor, encryptedSource, objectId } from "./e2e/format";
-import { buildEncryptedKey, buildKey, markdownEmbed, reservedPrefix, safeFileName, UPLOADING_ALIAS, type KeyholeRef } from "./link";
+import { buildEncryptedKey, buildKey, markdownEmbed, safeFileName, UPLOADING_ALIAS, type KeyholeRef } from "./link";
 import { blobSource } from "./storage/source";
 import { extensionForMime, mimeOf } from "./mime";
 import { clipboardIsRichText, nameFor, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
@@ -134,9 +134,6 @@ export class Uploader {
 	 */
 	async store(original: File, originalName: string, optimize = true): Promise<StoredFile> {
 		const settings = this.ctx.settings();
-		// A prefix with "trash" or "index" in it could make these uploads look like another
-		// vault's trash entries, which that vault's emptying would delete.
-		if (reservedPrefix(settings.keyPrefix)) throw new Error(t("upload.reservedPrefix", { prefix: settings.keyPrefix }));
 		// Read once: the picture is prepared with exactly the settings its content id names,
 		// even if they change while it waits in the queue.
 		const preparation: Preparation = {

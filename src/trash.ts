@@ -3,7 +3,7 @@
  *
  * No device can ever know for sure that a file is no longer needed: another device may
  * not have synced for months, and scripts may write notes past Obsidian. So deleting
- * moves the file to `{prefix}trash/{yyyy-mm-dd}/{copy id}/{key}`, and a device that needs a
+ * moves the file to `{prefix}trash/{yyyy-mm-dd}/{key}/{copy id}`, and a device that needs a
  * file that is missing brings it back from there on its own.
  *
  * Only emptying the trash deletes for good, and only by age: entries at least N days old
@@ -26,9 +26,11 @@ import { isUploadKey, isValidKey, normalizePrefix } from "./link";
 import { mimeOf } from "./mime";
 import { sizeWithin, type StorageBackend, type StoredObject } from "./storage/backend";
 
-// trash/<day>/<copy id>/<original key>. The copy id is unique, so a trash key is never reused:
-// deleting a key can only ever remove the one copy that was checked.
-const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})\/([0-9a-z]{9}-[0-9a-z]{8})\/(.+)$/;
+// trash/<day>/<original key>/<copy id>. The copy id is unique, so a trash key is never reused.
+// It is the last segment on purpose: an upload key always ends in "<16 hex>-<name>" or
+// "<32 hex>.khe", never in a copy id, so no upload (from any version, under any key prefix,
+// even one that contains "trash/<day>/") can ever look like a trash entry.
+const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})\/(.+)\/([0-9a-z]{9}-[0-9a-z]{8})$/;
 const DAY_MS = 24 * 3600 * 1000;
 /** How long "not in the trash" and a trash listing are remembered by the self-healing. */
 const MISS_TTL_MS = 5 * 60 * 1000;
@@ -68,7 +70,7 @@ export function trashPrefixFor(key: string, fallback: string): string {
 }
 
 export function trashKey(key: string, prefix: string, now: number, copyId = newCopyId(now)): string {
-	return `${trashPrefixFor(key, prefix)}trash/${isoDay(now)}/${copyId}/${key}`;
+	return `${trashPrefixFor(key, prefix)}trash/${isoDay(now)}/${key}/${copyId}`;
 }
 
 /** Copying a file this large through the device is refused (phones run out of memory). */
@@ -83,10 +85,10 @@ export class TooLargeToCopyError extends Error {
 export function parseTrashKey(object: StoredObject, prefix: string): TrashEntry | null {
 	if (!object.key.startsWith(prefix)) return null;
 	const m = TRASH_RE.exec(object.key.slice(prefix.length));
-	if (!m?.[1] || !m[2] || !m[3] || !isValidKey(m[3])) return null;
+	if (!m?.[1] || !m[2] || !m[3] || !isValidKey(m[2])) return null;
 	const trashedAt = Date.parse(`${m[1]}T00:00:00Z`);
 	if (Number.isNaN(trashedAt)) return null;
-	return { ...object, original: m[3], trashedAt, copyId: m[2] };
+	return { ...object, original: m[2], trashedAt, copyId: m[3] };
 }
 
 export function trashEntries(objects: StoredObject[], prefix: string): TrashEntry[] {

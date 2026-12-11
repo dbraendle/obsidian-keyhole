@@ -235,13 +235,13 @@ export class FileActions {
 	 * Moves a file to the trash in the storage. Removing never deletes a file for good; only
 	 * emptying the trash does, by age (see emptyTrash).
 	 */
-	async removeFromStorage(key: string): Promise<void> {
+	async removeFromStorage(key: string, backend: StorageBackend = this.ctx.backend()): Promise<void> {
 		const settings = this.ctx.settings();
-		const backend = this.ctx.backend();
+		// The day in the trash key comes from the storage's clock only: a device clock far behind
+		// would file a fresh entry under a day long past (and WebDAV keeps the old date on MOVE),
+		// so emptying would find it old at once. Without the storage's time nothing is moved.
+		const now = await storageNow(backend, "trash.noClockMove");
 		try {
-			// The day comes from the storage's clock if it tells it: a device with a clock far
-			// behind must not file a fresh entry under a day long past.
-			const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
 			// The pointer stays while the file is in the trash: a new upload of it brings it back.
 			await moveToTrash(backend, key, normalizePrefix(settings.keyPrefix), now, this.ctx.maxDeviceCopyBytes());
 		} catch (err) {
@@ -270,19 +270,23 @@ export class FileActions {
 	/**
 	 * Deletes trash entries at least `days` old for good (never fewer than MIN_TRASH_DAYS), by the
 	 * storage's clock; without one it refuses. Age alone decides. `only` limits it to the entries
-	 * the user confirmed. As a courtesy, not a guarantee, a file that a note in this vault links
+	 * the user confirmed; `backend` and `prefix` are the ones they were listed from (a settings
+	 * change meanwhile must not point the deletion at another storage). As a courtesy, not a guarantee, a file that a note in this vault links
 	 * and that is missing is put back first (from its newest copy); if that fails, its copies
 	 * stay. Failures are collected, not thrown.
 	 */
-	async emptyTrash(days: number, only?: Set<string>): Promise<{ removed: number; restored: number; failed: string[]; kept: string[] }> {
-		const backend = this.ctx.backend();
-		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+	async emptyTrash(
+		days: number,
+		only?: Set<string>,
+		backend: StorageBackend = this.ctx.backend(),
+		prefix: string = normalizePrefix(this.ctx.settings().keyPrefix),
+	): Promise<{ removed: number; restored: number; failed: string[]; kept: string[] }> {
 		const failed: string[] = [];
 		const kept: string[] = [];
 		let restored = 0;
 		let removed = 0;
-		const now = await this.storageNow();
-		const objects = await this.listOrNothing(prefix);
+		const now = await storageNow(backend, "trash.noClock");
+		const objects = await listOrNothing(backend, prefix);
 		const entries = trashEntries(objects, prefix);
 		const old = oldTrashEntries(entries, now, days, prefix).filter((e) => !only || only.has(e.key));
 		if (old.length) {
@@ -318,10 +322,10 @@ export class FileActions {
 		// Pointers whose file exists nowhere (in place or in the trash), judged from a fresh
 		// listing. Only pointers older than a day: a fresh one may belong to an upload that the
 		// listing caught half. Removing a pointer can at worst cost a later upload its shortcut.
-		const fresh = await this.listOrNothing(prefix);
+		const fresh = await listOrNothing(backend, prefix);
 		const dayAgo = now - DAY_MS;
 		const settled = new Set(fresh.filter((o) => o.lastModified > 0 && o.lastModified < dayAgo).map((o) => o.key));
-		for (const key of danglingPointers(fresh, prefix, []).filter((k) => settled.has(k))) {
+		for (const key of danglingPointers(fresh, prefix, trashEntries(fresh, prefix).map((e) => e.original)).filter((k) => settled.has(k))) {
 			try {
 				await backend.delete(key);
 			} catch (err) {
@@ -332,30 +336,22 @@ export class FileActions {
 		return { removed, restored, failed, kept };
 	}
 
-	/**
-	 * The storage's clock. Emptying counts ages by it only: a device clock far ahead would make
-	 * fresh entries look old enough to delete, so without the storage's time nothing is deleted.
-	 */
-	private async storageNow(): Promise<number> {
-		const now = await this.ctx.backend().serverTime?.().catch(() => null);
-		if (typeof now !== "number") throw new Error(t("trash.noClock"));
-		return now;
-	}
-
 	/** "Empty trash": shows what would go and asks before deleting anything for good. */
 	async confirmEmptyTrash(): Promise<void> {
 		const days = Math.max(MIN_TRASH_DAYS, this.ctx.settings().trashEmptyDays);
+		// The storage and prefix this dialog lists; the deletion goes to exactly these.
+		const backend = this.ctx.backend();
 		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
 		let old: TrashEntry[];
 		try {
-			old = oldTrashEntries(await this.trashContents(), await this.storageNow(), days, prefix);
+			old = oldTrashEntries(await listTrash(backend, prefix), await storageNow(backend, "trash.noClock"), days, prefix);
 		} catch (err) {
 			new Notice(t("notice.error", { message: messageOf(err) }));
 			return;
 		}
 		if (!old.length) {
 			// Nothing to delete, but pointers whose file is gone are still swept.
-			await this.emptyTrash(days, new Set()).catch(() => undefined);
+			await this.emptyTrash(days, new Set(), backend, prefix).catch(() => undefined);
 			new Notice(t("trash.nothingOld", { days }));
 			return;
 		}
@@ -363,9 +359,14 @@ export class FileActions {
 		const confirmed = new Set(old.map((e) => e.key));
 		const size = formatBytes(old.reduce((sum, e) => sum + e.size, 0));
 		new ConfirmModal(this.ctx.app, t("trash.confirm.title"), t("trash.confirm.text", { count: old.length, size, days }), t("trash.confirm"), async () => {
+			// Settings changed while the dialog was open (a sync, another storage): start over.
+			if (this.ctx.backend() !== backend || normalizePrefix(this.ctx.settings().keyPrefix) !== prefix) {
+				new Notice(t("trash.settingsChanged"));
+				return;
+			}
 			const notice = new Notice(t("trash.emptying"), 0);
 			try {
-				const result = await this.emptyTrash(days, confirmed);
+				const result = await this.emptyTrash(days, confirmed, backend, prefix);
 				const problems = [...result.kept, ...result.failed];
 				notice.setMessage(
 					t("trash.done", { removed: result.removed, restored: result.restored }) +
@@ -376,15 +377,6 @@ export class FileActions {
 			}
 			window.setTimeout(() => notice.hide(), 10000);
 		}, true).open();
-	}
-
-	private async listOrNothing(prefix: string): Promise<StoredObject[]> {
-		try {
-			return await this.ctx.backend().list(prefix);
-		} catch (err) {
-			if ((err as { status?: number }).status === 404) return [];
-			throw err;
-		}
 	}
 
 	/** Collects the keys all notes and canvases in this vault refer to. */
@@ -636,6 +628,8 @@ export class ConfirmModal extends Modal {
 
 class CleanupModal extends Modal {
 	private objects: StoredObject[] = [];
+	/** The storage the list was read from; removals go there only. */
+	private listedFrom: StorageBackend | null = null;
 	private referenced = new Set<string>();
 	private recentlyUsed = new Set<string>();
 	private includeRecent = false;
@@ -659,8 +653,9 @@ class CleanupModal extends Modal {
 	private async load(): Promise<void> {
 		try {
 			const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+			this.listedFrom = this.ctx.backend();
 			[this.objects, this.referenced] = await Promise.all([
-				this.ctx.backend().list(prefix),
+				this.listedFrom.list(prefix),
 				this.actions.referencedKeys(),
 			]);
 			try {
@@ -791,6 +786,13 @@ class CleanupModal extends Modal {
 		if (!keys.length) return;
 		const confirmText = t("cleanup.confirm.trashText", { count: keys.length });
 		new ConfirmModal(this.app, t("cleanup.confirm.trashTitle"), confirmText, t("cleanup.confirm.trash"), async () => {
+			// Settings changed while the dialog was open (a sync, another storage): start over.
+			const backend = this.ctx.backend();
+			if (backend !== this.listedFrom) {
+				new Notice(t("trash.settingsChanged"));
+				this.close();
+				return;
+			}
 			const notice = new Notice(t("cleanup.trashing", { count: keys.length }), 0);
 			let deleted = 0;
 			const failed: string[] = [];
@@ -799,8 +801,8 @@ class CleanupModal extends Modal {
 			const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
 			let still: Set<string>;
 			try {
-				const [objects, referenced] = await Promise.all([this.ctx.backend().list(prefix), this.actions.referencedKeys()]);
-				const recentlyUsed = await recentlyUsedKeys(this.ctx.backend(), objects, prefix, graceCutoff(Date.now()));
+				const [objects, referenced] = await Promise.all([backend.list(prefix), this.actions.referencedKeys()]);
+				const recentlyUsed = await recentlyUsedKeys(backend, objects, prefix, graceCutoff(Date.now()));
 				still = new Set(findOrphans(objects, referenced, Date.now(), this.includeRecent, prefix, recentlyUsed).map((o) => o.key));
 			} catch (err) {
 				notice.setMessage(t("notice.error", { message: messageOf(err) }));
@@ -826,7 +828,7 @@ class CleanupModal extends Modal {
 					if (!this.includeRecent && (await this.linkedAgainRecently(key, prefix))) continue;
 					// … then remove at once, unless a note arrived meanwhile: no waiting in between.
 					if (!watch.quiet() || linked.has(key)) continue;
-					await this.actions.removeFromStorage(key);
+					await this.actions.removeFromStorage(key, backend);
 					await this.ctx.resolver.invalidate({ alias: this.ctx.settings().alias, key });
 					deleted++;
 				} catch (err) {
@@ -847,4 +849,24 @@ class CleanupModal extends Modal {
 	onClose(): void {
 		this.contentEl.empty();
 	}
+}
+
+/** A listing, or nothing where the folder does not exist yet (WebDAV answers 404). */
+async function listOrNothing(backend: StorageBackend, prefix: string): Promise<StoredObject[]> {
+	try {
+		return await backend.list(prefix);
+	} catch (err) {
+		if ((err as { status?: number }).status === 404) return [];
+		throw err;
+	}
+}
+
+/**
+ * The storage's clock. Ages in the trash are counted by it only: a device clock that is off
+ * would make fresh entries look old. Without the storage's time this throws `message`.
+ */
+async function storageNow(backend: StorageBackend, message: "trash.noClock" | "trash.noClockMove"): Promise<number> {
+	const now = await backend.serverTime?.().catch(() => null);
+	if (typeof now !== "number") throw new Error(t(message));
+	return now;
 }

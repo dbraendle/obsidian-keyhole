@@ -9,16 +9,16 @@ const KEY = "2026/11/0123456789abcdef-photo.jpg";
 
 describe("trash keys", () => {
 	it("carry the day and the original key, next to the file's own prefix", () => {
-		expect(trashKey(KEY, "", NOW, SEED_ID)).toBe(`trash/2026-12-11/${SEED_ID}/${KEY}`);
-		expect(trashKey(`vault/${KEY}`, "vault/", NOW, SEED_ID)).toBe(`vault/trash/2026-12-11/${SEED_ID}/vault/${KEY}`);
+		expect(trashKey(KEY, "", NOW, SEED_ID)).toBe(`trash/2026-12-11/${KEY}/${SEED_ID}`);
+		expect(trashKey(`vault/${KEY}`, "vault/", NOW, SEED_ID)).toBe(`vault/trash/2026-12-11/vault/${KEY}/${SEED_ID}`);
 		// Every move gets a copy id of its own, so a trash key is never reused.
 		expect(trashKey(KEY, "", NOW)).not.toBe(trashKey(KEY, "", NOW));
-		expect(trashKey(KEY, "", NOW)).toMatch(/^trash\/2026-12-11\/[0-9a-z]{9}-[0-9a-z]{8}\//);
+		expect(trashKey(KEY, "", NOW)).toMatch(new RegExp(`^trash/2026-12-11/${KEY}/[0-9a-z]{9}-[0-9a-z]{8}$`));
 		// The prefix setting changed since the upload: the trash stays next to the file.
-		expect(trashKey(`old/${KEY}`, "new/", NOW, SEED_ID)).toBe(`old/trash/2026-12-11/${SEED_ID}/old/${KEY}`);
+		expect(trashKey(`old/${KEY}`, "new/", NOW, SEED_ID)).toBe(`old/trash/2026-12-11/old/${KEY}/${SEED_ID}`);
 		expect(trashPrefixFor("vault/2026/11/0123456789abcdef0123456789abcdef.khe", "")).toBe("vault/");
 		expect(trashPrefixFor("notes/readme.txt", "vault")).toBe("vault/");
-		const entry = parseTrashKey({ key: `vault/trash/2026-12-11/${SEED_ID}/vault/${KEY}`, size: 3, lastModified: 0 }, "vault/");
+		const entry = parseTrashKey({ key: `vault/trash/2026-12-11/vault/${KEY}/${SEED_ID}`, size: 3, lastModified: 0 }, "vault/");
 		expect(entry?.original).toBe(`vault/${KEY}`);
 		expect(entry?.trashedAt).toBe(Date.parse("2026-12-11T00:00:00Z"));
 	});
@@ -26,12 +26,12 @@ describe("trash keys", () => {
 	it("ignore anything that is not this vault's trash", () => {
 		const parse = (key: string, prefix = "") => parseTrashKey({ key, size: 1, lastModified: 0 }, prefix);
 		expect(parse(KEY)).toBeNull();
-		expect(parse(`trash/2026-12-11/${SEED_ID}/${KEY}`, "vault/")).toBeNull();
-		expect(parse(`other/trash/2026-12-11/${SEED_ID}/${KEY}`)).toBeNull();
+		expect(parse(`trash/2026-12-11/${KEY}/${SEED_ID}`, "vault/")).toBeNull();
+		expect(parse(`other/trash/2026-12-11/${KEY}/${SEED_ID}`)).toBeNull();
 		expect(parse(`trash/2026-12-11/${KEY}`)).toBeNull(); // no copy id
 		expect(parse("trash/yesterday/a.jpg")).toBeNull();
-		expect(parse(`trash/2026-12-11/${SEED_ID}/../a.jpg`)).toBeNull();
-		expect(parse(`trash/2026-13-45/${SEED_ID}/a.jpg`)).toBeNull();
+		expect(parse(`trash/2026-12-11/../a.jpg/${SEED_ID}`)).toBeNull();
+		expect(parse(`trash/2026-13-45/a.jpg/${SEED_ID}`)).toBeNull();
 	});
 });
 
@@ -69,7 +69,7 @@ describe("relocating", () => {
 		};
 		await moveToTrash(backend, KEY, "", NOW);
 		expect(calls).toHaveLength(1);
-		expect(calls[0]).toMatch(new RegExp(`^${KEY} -> trash/2026-12-11/[0-9a-z]{9}-[0-9a-z]{8}/${KEY}$`));
+		expect(calls[0]).toMatch(new RegExp(`^${KEY} -> trash/2026-12-11/${KEY}/[0-9a-z]{9}-[0-9a-z]{8}$`));
 
 		const old = new MemoryBackend();
 		await old.put(KEY, bytes("photo"));
@@ -119,18 +119,18 @@ describe("occupied targets (Codex review)", () => {
 
 	it("never reuses a trash key: another version of the same key gets a copy of its own", async () => {
 		const backend = new MemoryBackend();
-		await backend.put(`trash/2026-12-11/${SEED_ID}/${KEY}`, bytes("first version"));
+		await backend.put(`trash/2026-12-11/${KEY}/${SEED_ID}`, bytes("first version"));
 		await backend.put(KEY, bytes("second version"));
 		await moveToTrash(backend, KEY, "", NOW);
-		expect(backend.text(`trash/2026-12-11/${SEED_ID}/${KEY}`)).toBe("first version");
-		const keys = [...backend.objects.keys()].filter((k) => k.endsWith(KEY));
+		expect(backend.text(`trash/2026-12-11/${KEY}/${SEED_ID}`)).toBe("first version");
+		const keys = [...backend.objects.keys()].filter((k) => k.startsWith(`trash/2026-12-11/${KEY}/`));
 		expect(keys).toHaveLength(2);
 		expect(keys.map((k) => backend.text(k)).sort()).toEqual(["first version", "second version"]);
 	});
 
 	it("restoring onto a file that is back already changes nothing and counts as done", async () => {
 		const backend = new MemoryBackend();
-		await backend.put(`trash/2026-12-01/${SEED_ID}/${KEY}`, bytes("trash copy"));
+		await backend.put(`trash/2026-12-01/${KEY}/${SEED_ID}`, bytes("trash copy"));
 		const healer = new TrashHealer(() => backend, () => "", () => NOW);
 		await backend.put(KEY, bytes("back already"));
 		expect(await healer.restore(KEY)).toBe(true);
@@ -146,7 +146,7 @@ describe("occupied targets (Codex review)", () => {
 
 	it("shares one restore when two players ask for the same file at once", async () => {
 		const backend = new MemoryBackend();
-		await backend.put(`trash/2026-12-01/${SEED_ID}/${KEY}`, bytes("photo"));
+		await backend.put(`trash/2026-12-01/${KEY}/${SEED_ID}`, bytes("photo"));
 		let moves = 0;
 		backend.move = async (from, to) => {
 			moves++;
@@ -163,9 +163,9 @@ describe("occupied targets (Codex review)", () => {
 describe("self-healing", () => {
 	it("brings the most recent copy back, also from the trash of an older prefix", async () => {
 		const backend = new MemoryBackend();
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${KEY}`, bytes("older"));
-		await backend.put(`trash/2026-12-01/000000002-seed0002/${KEY}`, bytes("newer"));
-		await backend.put(`old/trash/2026-12-01/${SEED_ID}/old/${KEY}`, bytes("old prefix"));
+		await backend.put(`trash/2026-10-01/${KEY}/${SEED_ID}`, bytes("older"));
+		await backend.put(`trash/2026-12-01/${KEY}/000000002-seed0002`, bytes("newer"));
+		await backend.put(`old/trash/2026-12-01/old/${KEY}/${SEED_ID}`, bytes("old prefix"));
 		const healer = new TrashHealer(() => backend, () => "new/", () => NOW);
 		expect(await healer.restore(KEY)).toBe(true);
 		expect(backend.text(KEY)).toBe("newer");
@@ -204,7 +204,7 @@ describe("self-healing", () => {
 
 describe("emptying", () => {
 	const entry = (original: string, day: string, lastModified = 0): TrashEntry =>
-		trashEntries([{ key: `trash/${day}/${SEED_ID}/${original}`, size: 1, lastModified }], "")[0] as TrashEntry;
+		trashEntries([{ key: `trash/${day}/${original}/${SEED_ID}`, size: 1, lastModified }], "")[0] as TrashEntry;
 
 	it("picks entries at least N days old, never fewer than MIN_TRASH_DAYS", () => {
 		const old = entry(KEY, "2026-10-01");
