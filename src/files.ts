@@ -52,24 +52,13 @@ const BINARY_EXTENSIONS = new Set([
 	"sqlite", "db", "bin", "psd", "docx", "xlsx", "pptx", "odt", "ods", "odp", "khe",
 	"m4b", "aiff", "aif", "wma", "mpg", "mpeg", "3gp", "wmv", "flv", "iso", "img", "apk", "ipa", "jar",
 ]);
-/** Text formats: always read, whatever their size (a big note is still a note). */
-const TEXT_EXTENSIONS = new Set([
-	"md", "markdown", "mdx", "canvas", "base", "txt", "text", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml",
-	"xml", "svg", "html", "htm", "excalidraw", "org", "rst", "adoc", "tex", "ipynb", "log", "ini", "conf", "cfg",
-	"js", "mjs", "ts", "css", "scss", "sql", "py", "rb", "sh", "lua", "java", "kt", "go", "rs", "c", "h", "cpp", "swift",
-]);
-/** Files of other, unknown formats are read only up to this size (large ones are media, archives …). */
-const UNKNOWN_FORMAT_MAX_BYTES = 5 * 1024 * 1024;
-
 /**
- * Whether a vault file may hold Keyhole links as text: known text formats always, known
- * binary formats never, anything else if it is small enough to be text.
+ * Whether a vault file may hold Keyhole links as text: everything except known media and
+ * archive formats, whatever its size. A filter that skips a file can lose the file it links
+ * (it happened with size limits), so reading too much is the price, not missing a link.
  */
-function mayLink(file: { extension: string; stat?: { size: number } }): boolean {
-	const ext = file.extension.toLowerCase();
-	if (TEXT_EXTENSIONS.has(ext)) return true;
-	if (BINARY_EXTENSIONS.has(ext)) return false;
-	return (file.stat?.size ?? 0) <= UNKNOWN_FORMAT_MAX_BYTES;
+function mayLink(file: { extension: string }): boolean {
+	return !BINARY_EXTENSIONS.has(file.extension.toLowerCase());
 }
 
 /** Leftovers are only verified (and removed) up to this size; larger ones are kept. */
@@ -364,12 +353,14 @@ export class FileActions {
 		for (const e of run.candidates) {
 			// An older copy of a file whose newest copy did not come back stays.
 			if (run.notBack.has(e.original)) continue;
-			// Notes that arrived meanwhile are read completely before deciding.
+			// Notes that arrived meanwhile are read completely before deciding (and again right
+			// before deleting, below: the checks in between take time).
 			await run.settled();
 			// Whenever the decision rests on the file being in place (a leftover) or on nobody
 			// linking it, ask the storage again right now: another device may have moved the
 			// file into this very copy meanwhile, making it the last one.
-			if (run.inPlace.has(e.original) || run.latest.has(e.original)) {
+			const checked = run.inPlace.has(e.original) || run.latest.has(e.original);
+			if (checked) {
 				const there = await exists(backend, e.original).catch(() => false);
 				if (!there) continue;
 				// The file is in place. This copy goes only if that file is provably intact
@@ -379,6 +370,9 @@ export class FileActions {
 					continue;
 				}
 			}
+			// A link that arrived during the checks above protects this copy (keep it this run).
+			await run.settled();
+			if (!checked && run.latest.has(e.original)) continue;
 			try {
 				await backend.delete(e.key);
 				removed++;
@@ -883,18 +877,25 @@ class CleanupModal extends Modal {
 			// Notes arriving while files are moved still count.
 			const linked = new Set<string>();
 			await this.actions.watchingLinks(linked, async (settled) => {
-			for (const key of keys) {
+			// Notes that arrived are read completely right before each removal (after every other
+			// check, which takes time); a note that cannot be read stops the run.
+			const readyToRemove = async (key: string): Promise<boolean | "stop"> => {
 				try {
 					await settled();
 				} catch (err) {
-					// A note arrived that cannot be read: stop here, move nothing more.
 					failed.push(messageOf(err));
-					break;
+					return "stop";
 				}
+				return !linked.has(key);
+			};
+			for (const key of keys) {
 				if (!still.has(key) || linked.has(key)) continue;
 				try {
 					// Linked again (another device rewrote its pointer) since the check above? Leave it.
 					if (!this.includeRecent && (await this.linkedAgainRecently(key, prefix))) continue;
+					const ready = await readyToRemove(key);
+					if (ready === "stop") break;
+					if (!ready) continue;
 					const leftovers = await this.actions.removeFromStorage(key);
 					failed.push(...leftovers.map((k) => `${k} (${t("trash.pointerLeft")})`));
 					await this.ctx.resolver.invalidate({ alias: this.ctx.settings().alias, key });
@@ -903,6 +904,8 @@ class CleanupModal extends Modal {
 					failed.push(`${key} (${messageOf(err)})`);
 				}
 			}
+			// Also report a note that arrived unreadable after the last file.
+			await settled().catch((err: unknown) => failed.push(messageOf(err)));
 			});
 			notice.setMessage(t(trash ? "cleanup.trashed" : "cleanup.done", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
 			window.setTimeout(() => notice.hide(), 8000);

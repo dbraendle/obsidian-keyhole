@@ -230,3 +230,30 @@ describe("a note that arrives but cannot be read (Codex regression, second pass)
 		expect(backend.text(`trash/2026-10-01/${second}`)).toBe("two");
 	});
 });
+
+describe("Codex regression, third pass", () => {
+	it("reads large files of any text format (NDJSON) for links", async () => {
+		const key = await keyFor("export", "export.pdf");
+		const { actions, backend } = setup({ "dump.ndjson": `{"a":1}\n{"file":"keyhole://main/${key}"}\n` });
+		await backend.put(`trash/2026-10-01/${key}`, bytes("export"));
+		await actions.emptyTrash(0);
+		expect(backend.text(key)).toBe("export");
+	});
+
+	it("keeps a copy whose link arrives while another copy is being checked", async () => {
+		const checkedKey = await keyFor("checked", "checked.pdf");
+		const lateKey = await keyFor("late", "late.pdf");
+		const { actions, backend, vault } = setup({});
+		await backend.put(checkedKey, bytes("checked")); // in place: its copy is a leftover and gets checked
+		await backend.put(`trash/2026-10-01/${checkedKey}`, bytes("checked"));
+		await backend.put(`trash/2026-10-01/${lateKey}`, bytes("late"));
+		// While the storage is asked about the first file, a note linking the second one arrives.
+		const list = backend.list.bind(backend);
+		backend.list = async (prefix) => {
+			if (prefix === checkedKey) vault.arrive("Late.md", `![l](keyhole://main/${lateKey})`);
+			return list(prefix);
+		};
+		await actions.emptyTrash(0);
+		expect(backend.text(`trash/2026-10-01/${lateKey}`)).toBe("late");
+	});
+});
