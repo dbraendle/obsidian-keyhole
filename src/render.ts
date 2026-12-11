@@ -106,8 +106,9 @@ export class Renderer {
 		img.dataset.keyholeSrc = src;
 		img.addClass("keyhole-target");
 
+		// A placeholder from before 0.12 whose upload never finished (the app was closed meanwhile).
 		if (ref.alias === UPLOADING_ALIAS) {
-			this.showStatus(img, ref, "uploading", t("render.uploading"));
+			this.showStatus(img, ref, "unfinished", t("render.unfinished"));
 			return;
 		}
 		if (ref.alias !== this.storeAlias) {
@@ -169,12 +170,12 @@ export class Renderer {
 		return el;
 	}
 
-	private showStatus(img: HTMLImageElement, ref: KeyholeRef, state: "uploading" | "error", text: string): void {
+	private showStatus(img: HTMLImageElement, ref: KeyholeRef, state: "unfinished" | "error", text: string): void {
 		const el = this.container(img, ref, `keyhole-status-${state}`);
 		if (!el) return;
 		el.addClass("keyhole-status");
-		setIcon(el.createSpan({ cls: "keyhole-status-icon" }), state === "uploading" ? "upload-cloud" : "alert-triangle");
-		el.createSpan({ text: state === "uploading" ? `${img.alt || t("render.file")} – ${text}` : `${fileName(ref)}: ${text}` });
+		setIcon(el.createSpan({ cls: "keyhole-status-icon" }), state === "unfinished" ? "cloud-off" : "alert-triangle");
+		el.createSpan({ text: state === "unfinished" ? `${img.alt || t("render.file")} – ${text}` : `${fileName(ref)}: ${text}` });
 		if (state === "error") this.onError(text);
 	}
 

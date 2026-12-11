@@ -330,7 +330,6 @@ describe("uploads with credentials that may not delete (no s3:DeleteObject)", ()
 	};
 	const uploader = (env: ReturnType<typeof setup>) =>
 		new Uploader({
-			app: {} as never,
 			settings: () => env.settings,
 			backend: () => env.backend,
 			resolver: env.ctx.resolver,
@@ -384,7 +383,6 @@ describe("uploads with credentials that may not delete (no s3:DeleteObject)", ()
 describe("uploads take marks back", () => {
 	const uploader = (env: ReturnType<typeof setup>) =>
 		new Uploader({
-			app: {} as never,
 			settings: () => env.settings,
 			backend: () => env.backend,
 			resolver: env.ctx.resolver,

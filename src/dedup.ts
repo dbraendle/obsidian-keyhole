@@ -89,13 +89,12 @@ export function parsePointer(text: string): { target: string; mac: string } | nu
 
 /** Whether an object with exactly this key exists. Throws if the storage cannot be asked. */
 export async function exists(backend: StorageBackend, key: string): Promise<boolean> {
-	try {
-		return (await backend.list(key)).some((o) => o.key === key);
-	} catch (err) {
-		// WebDAV answers 404 for a folder that does not exist (yet).
-		if ((err as { status?: number }).status === 404) return false;
-		throw err;
-	}
+	return (await statOf(backend, key)) !== null;
+}
+
+/** The listing entry of the object with exactly this key, or null. Throws if the storage cannot be asked. */
+export async function statOf(backend: StorageBackend, key: string): Promise<StoredObject | null> {
+	return (await listOrNothing(backend, key)).find((o) => o.key === key) ?? null;
 }
 
 export class ContentIndex {
