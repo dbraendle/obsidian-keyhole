@@ -30,6 +30,8 @@ export const de: Record<TextKey, string> = {
 	"notice.uploadFailed": "Keyhole: Upload von „{name}“ fehlgeschlagen: {reason}",
 	"notice.placeholderGone": "Keyhole: Upload fertig, aber der Platzhalter war weg. Der Link liegt in der Zwischenablage.",
 	"notice.secretIsVaultKey": "Das sieht nach deinem Verschlüsselungsschlüssel aus (keyhole-key-v1:…), nicht nach dem Secret des Speichers. Der Verschlüsselungsschlüssel gehört unter „Verschlüsselung“; hierher gehört der Secret Access Key oder das Token deines Speicheranbieters. Es wurde nichts gespeichert.",
+	"setup.hint.secret": "Keyhole: Das Speicher-Secret auf diesem Gerät passt nicht zum eingestellten Speicher. Speichere es unter Einstellungen → Keyhole → Speicher erneut.",
+	"setup.hint.key": "Keyhole: Dieser Vault nutzt Verschlüsselung, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn unter Einstellungen → Keyhole → Verschlüsselung → „Ich habe schon einen Schlüssel“ ein.",
 	"notice.pasteFirst": "Keyhole: Füge zuerst den Wert ein.",
 	"notice.secretSaved": "Keyhole: Auf diesem Gerät gespeichert.",
 	"notice.testing": "Keyhole: Teste die Verbindung …",

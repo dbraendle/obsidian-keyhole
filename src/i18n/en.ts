@@ -34,6 +34,8 @@ export const en = {
 	"notice.uploadFailed": "Keyhole: upload of \"{name}\" failed: {reason}",
 	"notice.placeholderGone": "Keyhole: upload finished, but its placeholder was gone. The link is on your clipboard.",
 	"notice.secretIsVaultKey": "This looks like your encryption key (keyhole-key-v1:…), not the storage's secret. The encryption key belongs under Encryption; here goes the secret access key or token from your storage provider. Nothing was saved.",
+	"setup.hint.secret": "Keyhole: the storage secret on this device does not fit the storage set in the settings. Open Settings → Keyhole → Storage to save it again.",
+	"setup.hint.key": "Keyhole: this vault uses encryption, and this device does not have the key yet. Add it under Settings → Keyhole → Encryption → \"I already have a key\".",
 	"notice.pasteFirst": "Keyhole: paste the value first.",
 	"notice.secretSaved": "Keyhole: saved on this device.",
 	"notice.testing": "Keyhole: testing connection…",

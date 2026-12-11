@@ -25,6 +25,8 @@ const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
 
 /** Device-local: the set-up guide was shown on this device. */
 const SETUP_SEEN_KEY = "keyhole-setup-seen";
+/** Device-local: the hint about a missing secret or key was shown (one per reason). */
+const SETUP_HINT_KEY = "keyhole-setup-hint";
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
@@ -607,11 +609,24 @@ export default class KeyholePlugin extends Plugin {
 			if (this.settings.setupDone || seenHere) return false;
 			mode = "full";
 		} else {
-			const incomplete = !this.secretUsable() || (this.settings.e2eFingerprint !== "" && !this.keyMatches);
-			if (!incomplete || seenHere) {
+			const secretMissing = !this.secretUsable();
+			const keyMissing = this.settings.e2eFingerprint !== "" && !this.keyMatches;
+			if ((!secretMissing && !keyMissing) || seenHere) {
 				if (!this.settings.setupDone) {
 					this.settings.setupDone = true;
 					void this.saveData(this.settings);
+				}
+				return false;
+			}
+			// A device that already has a storage secret was set up before (an update, a key still
+			// to add, a secret saved for another address): never open the guide on its own there.
+			// Say once what is missing instead.
+			if (this.app.secretStorage.getSecret(S3_SECRET_ID) || this.app.secretStorage.getSecret(HTTP_SECRET_ID)) {
+				const reason = secretMissing ? "secret" : "key";
+				const hinted = `${SETUP_HINT_KEY}-${reason}`;
+				if (this.app.loadLocalStorage(hinted) !== "1") {
+					this.app.saveLocalStorage(hinted, "1");
+					new Notice(t(secretMissing ? "setup.hint.secret" : "setup.hint.key"), 15000);
 				}
 				return false;
 			}
