@@ -7,6 +7,10 @@
 - Both work together: a file that is in the trash is brought back instead of uploaded again, and deleting a file for good also removes its pointer, so no file name or content hash stays behind in the storage.
 - **Trash in the storage** (on by default): removing a file (clean-up, "Delete from storage") moves it to `trash/<date>/` in your storage instead of deleting it. A device that needs a file from the trash brings it back on its own, so a device that has not synced for a while never ends up with broken links. Only "Empty trash" deletes for good, and it puts back every file a note still links. Emptying automatically can be turned on (at least 30 days). Can be turned off. The README explains why Keyhole is this careful. With the Keyhole server 0.8 or later, moving happens on the server, so large videos never pass through your phone; older servers keep working (the file is copied through the device).
 
+## 0.11.6
+
+- WebDAV: uploads into folders that do not exist yet work on Nextcloud again. Nextcloud answers 404 instead of 409 when more than one folder level is missing, so the first upload of a new account and the first upload of a new year (`2027/01/`) failed; Keyhole now creates the folders in that case too.
+
 ## 0.11.5
 
 - Updates development dependencies (Obsidian API types 1.16.0, ESLint, typescript-eslint, Vitest, Node types) and the CI's setup-node action, and moves two build-time packages past published advisories (cross-spawn 7.1.2, minimatch 11.0.10). None of them is part of the plugin itself; no functional change.
