@@ -392,6 +392,7 @@ export const de: Record<TextKey, string> = {
 	"trash.conflict": "an ihrem Platz liegt eine andere Datei mit diesem Namen; beide behalten",
 	"trash.pointerLeft": "ein Zeiger einer gelöschten Datei ließ sich nicht entfernen; es wird beim nächsten Mal erneut versucht",
 	"trash.tooLarge": "Diese Datei ({size}) ist zu groß, um über dieses Gerät in den Papierkorb verschoben zu werden: Dein Speicher kann Dateien nicht selbst verschieben. Entferne sie an einem Computer, oder aktualisiere den Keyhole-Server auf 0.8 oder neuer.",
+	"trash.noteUnreadable": "Die Notiz „{path}“ kam in der Zwischenzeit an, ließ sich aber nicht lesen; deshalb wurde nichts weiter entfernt. Versuch es später noch einmal.",
 	"trash.nothing": "Keyhole: Der Papierkorb ist leer.",
 	"trash.confirm.title": "Papierkorb leeren?",
 	"trash.confirm.text":

@@ -113,7 +113,7 @@ So Keyhole does not delete files right away. **Removing a file (clean-up, or "De
 - **Only emptying the trash deletes for good.** "Empty trash" (settings, or in clean-up) shows how much is there and asks first. Files that a link in this vault still points to are put back instead of deleted. Keyhole reads every text file of the vault for links (notes, canvases, CSV, YAML, JSON, code …, also bare URLs in text, under any storage name), once more right before deleting, and keeps listening for notes that sync in while it deletes. Before removing a copy whose file is back in place, it checks that the file in place really is that file; if it cannot tell, both stay and you are told.
 - **Emptying automatically is possible, but off by default.** You can turn it on and choose after how many days (at least 30, counted from the day a file went into the trash). It runs at most once a day per device, about 15 minutes after Obsidian starts, and also puts back every file a note here still links. Think of it as "after this long, I accept that a device which has not synced since loses these files".
 
-Moving never replaces a file and never deletes one because something is in the way: if another version of a file is already in today's trash folder, the new one goes to a second folder for that day. Days and ages come from the storage's clock where it tells it, otherwise from the device's.
+Moving does not replace a file and never deletes one because something is in the way: if another version of a file is already in today's trash folder, the new one goes to a second folder for that day (one exception under "Known limits"). Days and ages come from the storage's clock where it tells it, otherwise from the device's.
 
 The trash can be turned off (settings, "Trash in the storage"). Then removing deletes right away, as in versions before 0.12.
 
@@ -125,8 +125,11 @@ These are deliberate: each one keeps a file rather than risk losing it, or costs
 - **Emptying by hand can take two runs** on storage that can only copy (S3 and R2, WebDAV servers without move, Keyhole servers before 0.8): the first run puts linked files back, the second removes the copies they were put back from. (Doing both in one run raced with another device moving the same file back.)
 - **Copies of files larger than 50 MB are not verified**, so a leftover copy of such a file stays in the trash until you remove it by hand in the storage.
 - **On a phone, files larger than 100 MB (or of unknown size) are not copied through the phone.** This only matters where the storage cannot move files itself (see above); remove such files on a computer.
+- **Copying through the device has a short window.** Where the storage cannot move or copy by itself (Keyhole servers before 0.8, WebDAV servers without move or copy, S3 services that do not support conditional copies), Keyhole checks that the target is free and then writes it. A file written to the same name by another device in that moment would be replaced. Because a name always stands for exactly one content, it would be replaced by the same file.
+- **The Keyhole server moves files only within one disk.** If its data folder spans several file systems (a mount inside it), a move across them is refused and Keyhole copies the file through the device instead, with the limits above.
 - **A device that shows a file from Keyhole's offline cache** does not notice that the file went to the trash, so it does not bring it back. Emptying still puts back every file a link in the vault points to.
-- **Links in hidden folders** (starting with a dot) are not seen by Obsidian, so they do not count.
+- **Links in hidden folders** (starting with a dot) are not seen by Obsidian, so they do not count. Files of unknown formats larger than 5 MB are not read for links (known text formats always are, known media and archives never).
+- **If a note arrives while the trash is emptied and cannot be read,** emptying stops and tells you; run it again later.
 - **Several vaults in one storage** need one key prefix each; otherwise they share one trash, and emptying it in one vault can remove a file the other still uses.
 
 ### End-to-end encryption (optional)

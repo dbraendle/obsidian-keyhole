@@ -14,9 +14,14 @@ function fakeVault(notes: Record<string, string>) {
 	const listeners: ((file: unknown) => void)[] = [];
 	const file = (path: string) => Object.assign(Object.create(TFile.prototype) as TFile, { path, extension: path.split(".").pop() ?? "" });
 	const files = () => Object.keys(notes).map(file);
+	const unreadable = new Set<string>();
 	return {
+		unreadable,
 		getFiles: files,
-		cachedRead: async (f: { path: string }) => notes[f.path] ?? "",
+		cachedRead: async (f: { path: string }) => {
+			if (unreadable.has(f.path)) throw new Error("cannot read");
+			return notes[f.path] ?? "";
+		},
 		on: (_name: string, cb: (file: unknown) => void) => {
 			listeners.push(cb);
 			return cb;
@@ -203,5 +208,25 @@ describe("links that arrive while emptying (Kimi review)", () => {
 		await backend.put(`trash/2026-10-01/${key}`, bytes("sheet"));
 		await actions.emptyTrash(0);
 		expect(backend.text(key)).toBe("sheet");
+	});
+});
+
+describe("a note that arrives but cannot be read (Codex regression, second pass)", () => {
+	it("stops emptying instead of deleting without it", async () => {
+		const first = await keyFor("one", "one.pdf");
+		const second = await keyFor("two", "two.pdf");
+		const { actions, backend, vault } = setup({});
+		await backend.put(`trash/2026-10-01/${first}`, bytes("one"));
+		await backend.put(`trash/2026-10-01/${second}`, bytes("two"));
+		const del = backend.delete.bind(backend);
+		backend.delete = async (key) => {
+			await del(key);
+			if (key.endsWith(first)) {
+				vault.unreadable.add("Broken.md");
+				vault.arrive("Broken.md", `![t](keyhole://main/${second})`);
+			}
+		};
+		await expect(actions.emptyTrash(0)).rejects.toThrow();
+		expect(backend.text(`trash/2026-10-01/${second}`)).toBe("two");
 	});
 });

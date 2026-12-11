@@ -406,6 +406,7 @@ export const en = {
 	"trash.conflict": "a different file with this name is in place; both kept",
 	"trash.pointerLeft": "a pointer of a deleted file could not be removed; it is tried again next time",
 	"trash.tooLarge": "This file ({size}) is too large to be moved to the trash through this device: your storage cannot move files itself. Remove it on a computer, or update the Keyhole server to 0.8 or later.",
+	"trash.noteUnreadable": "The note \"{path}\" arrived meanwhile but could not be read, so nothing more was removed. Try again later.",
 	"trash.nothing": "Keyhole: the trash is empty.",
 	"trash.confirm.title": "Empty the trash?",
 	"trash.confirm.text":

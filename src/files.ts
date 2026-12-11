@@ -50,10 +50,26 @@ const BINARY_EXTENSIONS = new Set([
 	"mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "mp4", "m4v", "mov", "webm", "mkv", "avi",
 	"pdf", "zip", "gz", "tgz", "tar", "7z", "rar", "dmg", "exe", "woff", "woff2", "ttf", "otf",
 	"sqlite", "db", "bin", "psd", "docx", "xlsx", "pptx", "odt", "ods", "odp", "khe",
+	"m4b", "aiff", "aif", "wma", "mpg", "mpeg", "3gp", "wmv", "flv", "iso", "img", "apk", "ipa", "jar",
 ]);
-/** Whether a vault file may hold Keyhole links as text (any size: a big note is still a note). */
-function mayLink(file: { extension: string }): boolean {
-	return !BINARY_EXTENSIONS.has(file.extension.toLowerCase());
+/** Text formats: always read, whatever their size (a big note is still a note). */
+const TEXT_EXTENSIONS = new Set([
+	"md", "markdown", "mdx", "canvas", "base", "txt", "text", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml",
+	"xml", "svg", "html", "htm", "excalidraw", "org", "rst", "adoc", "tex", "ipynb", "log", "ini", "conf", "cfg",
+	"js", "mjs", "ts", "css", "scss", "sql", "py", "rb", "sh", "lua", "java", "kt", "go", "rs", "c", "h", "cpp", "swift",
+]);
+/** Files of other, unknown formats are read only up to this size (large ones are media, archives …). */
+const UNKNOWN_FORMAT_MAX_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Whether a vault file may hold Keyhole links as text: known text formats always, known
+ * binary formats never, anything else if it is small enough to be text.
+ */
+function mayLink(file: { extension: string; stat?: { size: number } }): boolean {
+	const ext = file.extension.toLowerCase();
+	if (TEXT_EXTENSIONS.has(ext)) return true;
+	if (BINARY_EXTENSIONS.has(ext)) return false;
+	return (file.stat?.size ?? 0) <= UNKNOWN_FORMAT_MAX_BYTES;
 }
 
 /** Leftovers are only verified (and removed) up to this size; larger ones are kept. */
@@ -466,18 +482,24 @@ export class FileActions {
 	async watchingLinks<T>(into: Set<string>, run: (settled: () => Promise<void>) => Promise<T>): Promise<T> {
 		const { vault } = this.ctx.app;
 		const pending = new Set<Promise<void>>();
+		let unreadable: string | null = null;
 		const read = (file: unknown) => {
 			if (!(file instanceof TFile) || !mayLink(file)) return;
 			const reading: Promise<void> = vault.cachedRead(file).then(
 				(text) => keysLinkedIn(text).forEach((k) => into.add(k)),
-				() => undefined,
+				() => {
+					// A note that arrived but cannot be read may link anything: stop deciding.
+					unreadable = file.path;
+				},
 			);
 			pending.add(reading);
 			void reading.finally(() => pending.delete(reading));
 		};
 		// Callers wait for this before each decision, so a note that just arrived is read first.
+		// It throws if a note could not be read: nothing more may be removed then.
 		const settled = async () => {
 			while (pending.size) await Promise.all([...pending]);
+			if (unreadable !== null) throw new Error(t("trash.noteUnreadable", { path: unreadable }));
 		};
 		const refs = [vault.on("modify", read), vault.on("create", read), vault.on("rename", read)];
 		try {
@@ -862,7 +884,13 @@ class CleanupModal extends Modal {
 			const linked = new Set<string>();
 			await this.actions.watchingLinks(linked, async (settled) => {
 			for (const key of keys) {
-				await settled();
+				try {
+					await settled();
+				} catch (err) {
+					// A note arrived that cannot be read: stop here, move nothing more.
+					failed.push(messageOf(err));
+					break;
+				}
 				if (!still.has(key) || linked.has(key)) continue;
 				try {
 					// Linked again (another device rewrote its pointer) since the check above? Leave it.
