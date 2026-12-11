@@ -6,7 +6,7 @@ import type { Migrator } from "./migrate";
 import { formatBytes } from "./migrate-rules";
 import { movableSummary, runMoveAll } from "./move-all";
 import { messageOf } from "./render";
-import { HTTP_SECRET_ID, S3_SECRET_ID } from "./secrets";
+import { fieldValue, HTTP_SECRET_ID, looksLikeVaultKey, S3_SECRET_ID } from "./secrets";
 import { EncryptionSetupModal } from "./settings-tab";
 import type { StorageType } from "./settings";
 import type { ToolbarMode } from "./toolbar";
@@ -25,7 +25,8 @@ export class SetupModal extends Modal {
 	private readonly steps: Step[];
 	private index = 0;
 	/** The secret typed on the storage or device page; saved to the keychain when the connection is tested. */
-	private secret = "";
+	/** The secret field, read when testing (phones may not fire change events on paste). */
+	private secretInput: HTMLInputElement | null = null;
 	private tested = false;
 	private status: { ok: boolean; text: string } | null = null;
 
@@ -125,10 +126,10 @@ export class SetupModal extends Modal {
 			.addText((input) => {
 				input.inputEl.type = "password";
 				input.inputEl.autocomplete = "off";
-				input.setPlaceholder(stored ? "••••••••" : t("settings.secret.placeholder")).onChange((v) => {
-					this.secret = v.trim();
+				input.setPlaceholder(stored ? "••••••••" : t("settings.secret.placeholder")).onChange(() => {
 					this.tested = false;
 				});
+				this.secretInput = input.inputEl;
 			});
 	}
 
@@ -148,13 +149,18 @@ export class SetupModal extends Modal {
 	private async test(): Promise<void> {
 		const { settings } = this.plugin;
 		const s3 = settings.storageType === "s3";
-		if (this.secret) {
+		const secret = fieldValue(this.secretInput);
+		if (looksLikeVaultKey(secret)) {
+			this.status = { ok: false, text: t("notice.secretIsVaultKey") };
+			this.render();
+			return;
+		}
+		if (secret) {
 			const id = s3 ? S3_SECRET_ID : HTTP_SECRET_ID;
-			this.app.secretStorage.setSecret(id, this.secret);
+			this.app.secretStorage.setSecret(id, secret);
 			this.plugin.bindSecret(id, s3 ? settings.s3Endpoint : settings.httpUrl);
 			if (s3) settings.s3SecretKeyRef = id;
 			else settings.httpSecretRef = id;
-			this.secret = "";
 		}
 		await this.plugin.saveSettings();
 		this.status = { ok: true, text: t("notice.testing") };
@@ -226,18 +232,19 @@ export class SetupModal extends Modal {
 	}
 
 	private keyField(desc: string): void {
-		let value = "";
+		let field: HTMLInputElement | null = null;
 		new Setting(this.contentEl)
 			.setName(t("settings.e2e.enter"))
 			.setDesc(desc)
 			.addText((input) => {
 				input.inputEl.type = "password";
 				input.inputEl.autocomplete = "off";
-				input.setPlaceholder("keyhole-key-v1:…").onChange((v) => (value = v.trim()));
+				input.setPlaceholder("keyhole-key-v1:…");
+				field = input.inputEl;
 			})
 			.addButton((b) =>
 				b.setButtonText(t("settings.secret.save")).onClick(async () => {
-					const result = await this.plugin.addVaultKey(value);
+					const result = await this.plugin.addVaultKey(fieldValue(field));
 					if (result === "ok") this.status = { ok: true, text: t("notice.e2eKeyAdded") };
 					else this.status = { ok: false, text: t(result === "invalid" ? "notice.e2eKeyInvalid" : "notice.e2eKeyOther") };
 					this.render();

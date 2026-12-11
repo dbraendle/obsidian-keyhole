@@ -136,3 +136,13 @@ describe("keysLinkedIn (decides what may be deleted for good)", () => {
 		}
 	});
 });
+
+describe("secret fields", () => {
+	it("read the field itself and spot an encryption key pasted as a storage secret", async () => {
+		const { fieldValue, looksLikeVaultKey } = await import("../src/secrets");
+		expect(fieldValue({ value: "  abc  " } as HTMLInputElement)).toBe("abc");
+		expect(fieldValue(null)).toBe("");
+		expect(looksLikeVaultKey(" keyhole-key-v1:AAAA")).toBe(true);
+		expect(looksLikeVaultKey("wJalrXUtnFEMI/K7MDENG")).toBe(false);
+	});
+});

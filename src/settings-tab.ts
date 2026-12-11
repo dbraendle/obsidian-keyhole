@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { MIN_MARK_DAYS } from "./marks";
 import type KeyholePlugin from "./main";
 import type { ToolbarMode } from "./toolbar";
-import { bindingId, checkBinding, HTTP_SECRET_ID, S3_SECRET_ID } from "./secrets";
+import { bindingId, checkBinding, fieldValue, HTTP_SECRET_ID, looksLikeVaultKey, S3_SECRET_ID } from "./secrets";
 
 export class KeyholeSettingTab extends PluginSettingTab {
 	constructor(
@@ -393,29 +393,35 @@ export class KeyholeSettingTab extends PluginSettingTab {
 				usable() ? t("settings.secret.saved") : stored() ? t("settings.secret.otherHost") : t("settings.secret.missing"),
 			);
 		describe();
-		let value = "";
+		// Read from the field when the button is pressed: on phones, pasting or autofill does not
+		// always fire a change event, so a value kept from onChange can still be empty.
+		let field: HTMLInputElement | null = null;
 		setting.addText((text) => {
 			text.inputEl.type = "password";
 			text.inputEl.autocomplete = "off";
-			text.setPlaceholder(stored() ? "••••••••" : t("settings.secret.placeholder")).onChange((v) => (value = v.trim()));
+			text.setPlaceholder(stored() ? "••••••••" : t("settings.secret.placeholder"));
+			field = text.inputEl;
 		});
 		setting.addButton((button) =>
 			button
 				.setButtonText(t("settings.secret.save"))
 				.setCta()
 				.onClick(async () => {
+					const value = fieldValue(field);
 					if (!value) {
 						new Notice(t("notice.pasteFirst"));
+						return;
+					}
+					if (looksLikeVaultKey(value)) {
+						new Notice(t("notice.secretIsVaultKey"), 10000);
 						return;
 					}
 					this.app.secretStorage.setSecret(id, value);
 					this.plugin.bindSecret(id, address());
 					await this.setControlValue(refKey, id);
-					value = "";
-					const input = setting.controlEl.querySelector("input");
-					if (input) {
-						input.value = "";
-						input.placeholder = "••••••••";
+					if (field) {
+						field.value = "";
+						field.placeholder = "••••••••";
 					}
 					describe();
 					new Notice(t("notice.secretSaved"));
@@ -426,18 +432,19 @@ export class KeyholeSettingTab extends PluginSettingTab {
 	/** On a device that does not have the vault's encryption key yet: paste it once. */
 	private renderKeyEntry(setting: Setting, description: string): void {
 		setting.setDesc(description);
-		let value = "";
+		let field: HTMLInputElement | null = null;
 		setting.addText((text) => {
 			text.inputEl.type = "password";
 			text.inputEl.autocomplete = "off";
-			text.setPlaceholder("keyhole-key-v1:…").onChange((v) => (value = v.trim()));
+			text.setPlaceholder("keyhole-key-v1:…");
+			field = text.inputEl;
 		});
 		setting.addButton((button) =>
 			button
 				.setButtonText(t("settings.secret.save"))
 				.setCta()
 				.onClick(async () => {
-					const result = await this.plugin.addVaultKey(value);
+					const result = await this.plugin.addVaultKey(fieldValue(field));
 					if (result === "ok") {
 						new Notice(t("notice.e2eKeyAdded"));
 						this.refreshDomState();

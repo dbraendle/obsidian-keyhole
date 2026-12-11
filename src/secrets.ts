@@ -44,3 +44,13 @@ export function hostOf(origin: string | null): string {
 		return "";
 	}
 }
+
+/** The trimmed text of an input, read now (not from a change event, which phones may skip). */
+export function fieldValue(field: HTMLInputElement | null): string {
+	return (field?.value ?? "").trim();
+}
+
+/** True if the text is a Keyhole encryption key, pasted into a field for a storage secret. */
+export function looksLikeVaultKey(text: string): boolean {
+	return text.trim().startsWith("keyhole-key-v1:");
+}

@@ -7,6 +7,7 @@
 - **Delete marked files** (settings, and the clean-up dialog) deletes the files marked at least a set number of days ago (30 by default, never fewer), by the storage's clock. Keyhole never does this on its own. Update every device to 0.12 first; pick the number of days longer than any of your devices goes unused. A storage that does not report its time cannot have marked files deleted from Keyhole. Only files Keyhole uploaded are marked.
 - Clean-up leaves files alone that were linked again within the last 7 days, like new uploads.
 - S3 reads the storage's clock from any answer, so credentials limited to the vault's prefix work too.
+- Secret and key fields (settings and set-up guide) read what is in the field when you press the button: on phones, pasting or autofill did not always register, and Keyhole asked you to paste again. A storage secret field now refuses an encryption key (`keyhole-key-v1:…`) and says where it belongs.
 - WebDAV listings ask for a few folders at a time and skip folders outside what is asked for.
 
 ## 0.11.6

@@ -33,6 +33,7 @@ export const en = {
 	"notice.uploadFailedLocalFailed": "Keyhole: upload failed ({reason}) and saving locally failed too ({error}).",
 	"notice.uploadFailed": "Keyhole: upload of \"{name}\" failed: {reason}",
 	"notice.placeholderGone": "Keyhole: upload finished, but its placeholder was gone. The link is on your clipboard.",
+	"notice.secretIsVaultKey": "This looks like your encryption key (keyhole-key-v1:…), not the storage's secret. The encryption key belongs under Encryption; here goes the secret access key or token from your storage provider. Nothing was saved.",
 	"notice.pasteFirst": "Keyhole: paste the value first.",
 	"notice.secretSaved": "Keyhole: saved on this device.",
 	"notice.testing": "Keyhole: testing connection…",
