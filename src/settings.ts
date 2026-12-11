@@ -61,8 +61,6 @@ export interface KeyholeSettings {
 	trashAutoDelete: boolean;
 	/** Age in the trash after which the automatic run removes a file; never less than MIN_TRASH_DAYS. */
 	trashAutoDeleteDays: number;
-	/** Key prefixes other than the current one under which files were moved to the trash. */
-	trashPrefixes: string[];
 
 	/** Encrypt new uploads. Reading encrypted files only needs the key on the device. */
 	e2eEnabled: boolean;
@@ -121,7 +119,6 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	trashEnabled: true,
 	trashAutoDelete: false,
 	trashAutoDeleteDays: 90,
-	trashPrefixes: [],
 
 	e2eEnabled: false,
 	e2eFingerprint: "",

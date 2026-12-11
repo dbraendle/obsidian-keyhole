@@ -1,3 +1,4 @@
+import { requestUrl } from "obsidian";
 import { dateHeader, encodeKeyPath, http, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseDavList, parseKeyholeList } from "./listing";
 import { signKey } from "./keyhole-sign";
@@ -191,22 +192,24 @@ export class HttpBackend implements StorageBackend {
 			const status = err instanceof StorageError ? err.status : undefined;
 			if (status === 409) throw new StorageError(t("storage.moveConflict"), 409);
 			// Only "this server does not know MOVE" copies through the device; a network error,
-			// 401 or 5xx must not make a phone download a whole video.
-			if (status === 405 || status === 501) {
-				this.serverCannotMove = true;
-				return false;
-			}
+			// 401 or 5xx must not make a phone download a whole video. 405: a server before 0.8
+			// (remembered); 501: this one file sits across file systems (not remembered).
+			if (status === 405) this.serverCannotMove = true;
+			if (status === 405 || status === 501) return false;
 			throw err;
 		}
 	}
 
+	/**
+	 * The storage's clock from the Date header of a cheap request: on the Keyhole server a
+	 * HEAD of a key that does not exist (answers 404 at once, takes no lock, lists nothing),
+	 * on WebDAV a PROPFIND of the base folder without its children.
+	 */
 	async serverTime(): Promise<number | null> {
-		const headers: Record<string, string> = { Authorization: this.authHeader };
-		if (!this.config.keyholeServer) headers.Depth = "0";
-		const request = this.config.keyholeServer
-			? { url: `${this.base}?list=1&prefix=${encodeURIComponent("keyhole-time-")}`, method: "GET", headers }
-			: { url: this.base, method: "PROPFIND", headers };
-		return dateHeader((await http(request, t("storage.listFailed"))).headers);
+		const res = this.config.keyholeServer
+			? await requestUrl({ url: this.url("keyhole-time-probe"), method: "HEAD", headers: { Authorization: this.authHeader }, throw: false })
+			: await requestUrl({ url: this.base, method: "PROPFIND", headers: { Authorization: this.authHeader, Depth: "0" }, throw: false });
+		return dateHeader(res.headers);
 	}
 
 	async delete(key: string): Promise<void> {

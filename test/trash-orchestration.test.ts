@@ -32,7 +32,7 @@ function fakeVault(notes: Record<string, string>) {
 /** A FileActions on an in-memory storage, with a vault of notes given as text. */
 function setup(notes: Record<string, string>, settings: Partial<KeyholeSettings> = {}) {
 	const backend = new MemoryBackend();
-	const s: KeyholeSettings = { ...DEFAULT_SETTINGS, keyPrefix: "", trashPrefixes: [], ...settings };
+	const s: KeyholeSettings = { ...DEFAULT_SETTINGS, keyPrefix: "", ...settings };
 	const vault = fakeVault(notes);
 	const ctx = {
 		app: { vault },
@@ -145,14 +145,34 @@ describe("removing", () => {
 });
 
 describe("emptying on copy-only storage", () => {
-	it("empties the trash in one run, also the copy a linked file was put back from", async () => {
+	it("puts a linked file back in the first run and removes the leftover copy in the next", async () => {
 		const key = await keyFor("linked", "linked.pdf");
 		const { actions, backend } = setup({ "Note.md": `[l](keyhole://main/${key})` });
 		await backend.put(`trash/2026-10-01/${key}`, bytes("linked"));
-		const result = await actions.emptyTrash(0);
-		expect(result.restored).toBe(1);
+		expect((await actions.emptyTrash(0)).restored).toBe(1);
 		expect(backend.text(key)).toBe("linked");
+		await actions.emptyTrash(0);
 		expect((await actions.trashContents()).length).toBe(0);
+		expect(backend.text(key)).toBe("linked");
+	});
+
+	it("never deletes the key a file was just put back from (Codex regression)", async () => {
+		const key = await keyFor("moved", "moved.pdf");
+		const trashKey = `trash/2026-10-01/${key}`;
+		const { actions, backend } = setup({ "Note.md": `[m](keyhole://main/${key})` });
+		await backend.put(trashKey, bytes("moved"));
+		// An atomic move back; right after it, another device moves the file into the same key again.
+		backend.move = async (from, to) => {
+			await backend.put(to, await backend.get(from));
+			await backend.delete(from);
+			if (from === trashKey) {
+				await backend.put(trashKey, await backend.get(to));
+				await backend.delete(to);
+			}
+			return true;
+		};
+		await actions.emptyTrash(0);
+		expect(backend.text(trashKey)).toBe("moved");
 	});
 });
 

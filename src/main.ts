@@ -3,7 +3,7 @@ import { OverviewModal } from "./overview";
 import { SetupModal, type SetupMode } from "./setup";
 import { applyToolbarMode, ATTACH_COMMAND_ID, isPlacedAfterAttach, restoreAttach, toolbarMode, UPLOAD_COMMAND_ID, type ToolbarMode } from "./toolbar";
 import { FileCache } from "./cache";
-import { normalizePrefix, parseUrl, type KeyholeRef } from "./link";
+import { parseUrl, type KeyholeRef } from "./link";
 import { Renderer, messageOf } from "./render";
 import { Resolver } from "./resolver";
 import { DEFAULT_SETTINGS, kindsForScope, type KeyholeSettings } from "./settings";
@@ -324,30 +324,10 @@ export default class KeyholePlugin extends Plugin {
 		if (data.uploadImages === undefined && data.uploadScope) Object.assign(this.settings, kindsForScope(data.uploadScope));
 		// Before the metadata choice existed, pictures kept their metadata exactly when shrinking was off.
 		if (data.imageMetadata === undefined && data.optimizeImages === false) this.settings.imageMetadata = "keep";
-		// Synced settings may hold anything: keep only strings, in an array of our own.
-		const prefixes: unknown = data.trashPrefixes;
-		this.settings.trashPrefixes = Array.isArray(prefixes) ? prefixes.filter((p): p is string => typeof p === "string").map(normalizePrefix) : [];
-		// Settings reloaded from another device may bring a new prefix: remember the old one first.
-		const prefix = normalizePrefix(this.settings.keyPrefix);
-		if (this.knownPrefix !== null && this.knownPrefix !== prefix && !this.settings.trashPrefixes.includes(this.knownPrefix)) {
-			this.settings.trashPrefixes.push(this.knownPrefix);
-			void this.saveData(this.settings);
-		}
-		this.knownPrefix = prefix;
 	}
-
-	/** The key prefix as last seen, to remember its trash folder when the setting changes. */
-	private knownPrefix: string | null = null;
 
 	/** Called by the settings tab after every change. */
 	onSettingsChanged(): void {
-		const prefix = normalizePrefix(this.settings.keyPrefix);
-		if (this.knownPrefix !== null && this.knownPrefix !== prefix && !this.settings.trashPrefixes.includes(this.knownPrefix)) {
-			// Files trashed under the old prefix stay there; emptying the trash must still find them.
-			this.settings.trashPrefixes.push(this.knownPrefix);
-			void this.saveData(this.settings);
-		}
-		this.knownPrefix = prefix;
 		this.backend = null;
 		this.healer.forget();
 		this.resolver.reset();
