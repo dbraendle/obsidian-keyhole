@@ -169,37 +169,6 @@ async function listOrNothing(backend: StorageBackend, prefix: string): Promise<S
 }
 
 /**
- * Removes the pointers that lead to `key`, once the file is deleted for good. A plain pointer
- * carries the content's hash and the file's name; it must not outlive the file (for example
- * after "Encrypt existing files" and clean-up). Resolves to the pointers it could not remove.
- */
-export async function dropPointers(backend: StorageBackend, key: string, prefixes: string[]): Promise<string[]> {
-	const tag = tagOf(key);
-	if (!tag) return [];
-	const failed: string[] = [];
-	for (const prefix of new Set(prefixes.map(normalizePrefix))) {
-		let objects: StoredObject[];
-		try {
-			objects = await listOrNothing(backend, `${prefix}${INDEX_FOLDER}`);
-		} catch {
-			failed.push(`${prefix}${INDEX_FOLDER}`);
-			continue;
-		}
-		for (const o of objects) {
-			if (parsePointerKey(o.key, prefix)?.tag !== tag) continue;
-			try {
-				const pointer = parsePointer(new TextDecoder().decode(await backend.get(o.key)));
-				if (!pointer || pointer.target === key) await backend.delete(o.key);
-			} catch (err) {
-				// 404: it is gone already. Only other errors leave a pointer behind.
-				if ((err as { status?: number }).status !== 404) failed.push(o.key);
-			}
-		}
-	}
-	return failed;
-}
-
-/**
  * Pointers in a listing whose target cannot exist: no object in the listing (in place or in
  * the trash) carries their tag. Needs no reads, so emptying the trash can sweep them every
  * time, also those left behind by older versions or by deletes outside Keyhole.

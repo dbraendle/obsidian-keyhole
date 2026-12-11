@@ -4,10 +4,12 @@
  * No device can ever know for sure that a file is no longer needed: another device may
  * not have synced for months, and scripts may write notes past Obsidian. So deleting
  * moves the file to `{prefix}trash/{yyyy-mm-dd}/{copy id}/{key}`, and a device that needs a
- * file that is missing brings it back from there on its own. Only emptying the trash deletes
- * for good, and even then files that a note in this vault still links go back instead.
- * Emptying is not offered in 0.12 (see docs/CONCEPT.md §8): the user deletes old trash
- * folders by hand.
+ * file that is missing brings it back from there on its own.
+ *
+ * Only emptying the trash deletes for good, and only by age: entries at least N days old
+ * (N >= MIN_TRASH_DAYS). That is the whole promise. A device that has not been used for
+ * longer than that may find a file gone; no check across devices can rule that out without
+ * a coordinator, and every check we tried added races of its own.
  *
  * The day is part of the trash key because WebDAV keeps the old modification time when
  * it moves a file: the age in the trash must not depend on the storage's dates.
@@ -17,7 +19,7 @@
  *
  * Bringing a file back copies it where the storage can only copy (S3, copying through the
  * device) and leaves the trash copy: a delete that arrives late could otherwise remove the
- * copy another device has just put into the trash again. Emptying would remove such leftovers.
+ * copy another device has just put into the trash again. Emptying removes such leftovers by age.
  */
 import { exists } from "./dedup";
 import { isValidKey, normalizePrefix } from "./link";
@@ -27,14 +29,12 @@ import { sizeWithin, type StorageBackend, type StoredObject } from "./storage/ba
 // trash/<day>/<copy id>/<original key>. The copy id is unique, so a trash key is never reused:
 // deleting a key can only ever remove the one copy that was checked.
 const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})\/([0-9a-z]{9}-[0-9a-z]{8})\/(.+)$/;
-/** Entries from the last this many days (today included) are never deleted for good. */
-export const KEEP_RECENT_DAYS = 2;
 const DAY_MS = 24 * 3600 * 1000;
 /** How long "not in the trash" and a trash listing are remembered by the self-healing. */
 const MISS_TTL_MS = 5 * 60 * 1000;
 const LISTING_TTL_MS = 60 * 1000;
 const UPLOAD_TAIL_RE = /^(.*?)\d{4}\/\d{2}\/(?:[0-9a-f]{16}-[A-Za-z0-9._-]+|[0-9a-f]{32}\.khe)$/;
-/** Automatic emptying never removes anything younger than this, whatever the setting says. */
+/** Emptying never removes anything younger than this, whatever the setting says. */
 export const MIN_TRASH_DAYS = 30;
 
 export interface TrashEntry extends StoredObject {
@@ -232,64 +232,15 @@ export class TrashHealer {
 	}
 }
 
-export interface TrashPlan {
-	/** A note in this vault still links it and it is missing: bring it back. */
-	restore: TrashEntry[];
-	/** Delete for good: old enough and not linked, or a leftover of a file that is back in place. */
-	remove: TrashEntry[];
-	/** The file is in place but differs from this copy (size): kept automatically; emptying by hand removes it. */
-	conflicts: TrashEntry[];
-	/** Would have gone, but its size is unknown or reported as 0: kept, with that reason shown. */
-	sizeUnknown: TrashEntry[];
-}
-
 /**
- * What emptying the trash does. `minDays` 0 means everything (emptying by hand); the
- * automatic run passes its setting, never less than MIN_TRASH_DAYS. `inPlace` maps the keys
- * that exist outside the trash to their sizes.
+ * The trash entries emptying deletes: at least `days` old (never fewer than MIN_TRASH_DAYS).
+ * Age alone decides; links are not part of this decision (see FileActions.emptyTrash).
  */
-export function planTrash(entries: TrashEntry[], referenced: Set<string>, inPlace: Map<string, number>, now: number, minDays: number): TrashPlan {
-	const plan: TrashPlan = { restore: [], remove: [], conflicts: [], sizeUnknown: [] };
+export function oldTrashEntries(entries: TrashEntry[], now: number, days: number): TrashEntry[] {
+	const minAge = Math.max(days, MIN_TRASH_DAYS) * DAY_MS;
 	// Counted from the end of the day in the key (the time of day is not recorded), or from the
 	// storage's date if that is later: a device with a wrong clock (a day long past) must not
 	// make a fresh entry look old. WebDAV keeps old dates on MOVE, so its date never makes an
 	// entry look younger than its day either.
-	const age = (e: TrashEntry) => now - Math.max(e.trashedAt + DAY_MS, e.lastModified);
-	// Never anything from today or yesterday (by the storage's clock), not even by hand: other
-	// devices move files into today's folder, so a key that is being deleted can never be the
-	// one another device is moving a file into right now. Two days cover midnight.
-	// And never a copy whose size is unknown or reported as 0: there is nothing to go by.
-	const sizeKnown = (e: TrashEntry) => e.sizeKnown !== false && e.size > 0;
-	const oldEnough = (e: TrashEntry) => age(e) >= Math.max(minDays, KEEP_RECENT_DAYS - 1) * DAY_MS;
-	const old = (e: TrashEntry) => {
-		if (!oldEnough(e)) return false;
-		if (sizeKnown(e)) return true;
-		if (!plan.sizeUnknown.includes(e)) plan.sizeUnknown.push(e);
-		return false;
-	};
-	const newest = new Map<string, TrashEntry>();
-	for (const e of entries) {
-		const seen = newest.get(e.original);
-		if (!seen || newerThan(e, seen)) newest.set(e.original, e);
-	}
-	for (const e of entries) {
-		const size = inPlace.get(e.original);
-		if (size !== undefined) {
-			// The file is back in place. A copy of the same size is a leftover (one key, one content)
-			// and ages out like anything else. A different one (or one whose size in place is
-			// unknown, NaN) is kept, except emptied by hand when it is old enough: the rules for
-			// fresh entries and unknown sizes hold here too.
-			if (!Number.isFinite(size) || e.size !== size) (minDays === 0 && Number.isFinite(size) && old(e) ? plan.remove : plan.conflicts).push(e);
-			else if (old(e)) plan.remove.push(e);
-		} else if (referenced.has(e.original) && newest.get(e.original) === e) {
-			plan.restore.push(e);
-		} else if (old(e) && !referenced.has(e.original)) {
-			plan.remove.push(e);
-		} else if (referenced.has(e.original) && old(e) && e.size === newest.get(e.original)?.size) {
-			// An older copy of a linked file that goes back: the same file, it ages out
-			// (but only once the newest copy is really back, see FileActions.emptyTrash).
-			plan.remove.push(e);
-		}
-	}
-	return plan;
+	return entries.filter((e) => now - Math.max(e.trashedAt + DAY_MS, e.lastModified) >= minAge);
 }

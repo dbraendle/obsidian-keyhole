@@ -1,6 +1,6 @@
 import { Menu, Modal, Notice, Setting, TFile, type App } from "obsidian";
 import { t } from "./i18n";
-import { displayName, encryptedId, keysLinkedIn, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
+import { displayName, keysLinkedIn, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
 import { findUrls, formatBytes, rewriteUrls } from "./migrate-rules";
 import { mimeOf } from "./mime";
 import type { Uploader } from "./upload";
@@ -8,11 +8,9 @@ import { kindOf } from "./mime";
 import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
-import { sizeWithin, TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
-import { danglingPointers, dropPointers, exists, recentlyUsedKeys, tagOf } from "./dedup";
-import { sha256Hex } from "./crypto";
-import { decrypt, objectId } from "./e2e/format";
-import { listTrash, moveToTrash, planTrash, relocate, TooLargeToCopyError, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
+import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
+import { danglingPointers, exists, recentlyUsedKeys, tagOf } from "./dedup";
+import { listTrash, MIN_TRASH_DAYS, moveToTrash, newerThan, oldTrashEntries, relocate, TooLargeToCopyError, trashEntries, type TrashEntry, type TrashHealer } from "./trash";
 
 export interface FilesContext {
 	app: App;
@@ -69,8 +67,7 @@ function mayLink(file: { extension: string }): boolean {
 	return !BINARY_EXTENSIONS.has(file.extension.toLowerCase());
 }
 
-/** Leftovers are only verified (and removed) up to this size; larger ones are kept. */
-const VERIFY_MAX_BYTES = 50 * 1024 * 1024;
+const DAY_MS = 24 * 3600 * 1000;
 
 /** Everything you can do with a single Keyhole file: open, copy, download, bring back, delete – plus note- and vault-wide actions. */
 export class FileActions {
@@ -235,8 +232,8 @@ export class FileActions {
 	}
 
 	/**
-	 * Moves a file to the trash in the storage. In this version Keyhole never deletes a file
-	 * for good: every removal ends in the trash, and the trash is not emptied by Keyhole.
+	 * Moves a file to the trash in the storage. Removing never deletes a file for good; only
+	 * emptying the trash does, by age (see emptyTrash).
 	 */
 	async removeFromStorage(key: string): Promise<void> {
 		const settings = this.ctx.settings();
@@ -271,150 +268,101 @@ export class FileActions {
 	}
 
 	/**
-	 * Deletes files from the trash for good: those older than `minDays` (0: all). Files that
-	 * anything in this vault links are put back instead, and copies whose file is back in place
-	 * but differs are kept (unless emptied by hand). Failures are collected, not thrown.
+	 * Deletes trash entries at least `days` old for good (never fewer than MIN_TRASH_DAYS). Age
+	 * alone decides. As a courtesy, not a guarantee, a file that a note in this vault links and
+	 * that is missing is put back first (from its newest copy); if that fails, its copies stay.
+	 * Failures are collected, not thrown.
 	 */
-	async emptyTrash(minDays: number): Promise<{ removed: number; restored: number; failed: string[]; kept: string[] }> {
+	async emptyTrash(days: number): Promise<{ removed: number; restored: number; failed: string[]; kept: string[] }> {
 		const backend = this.ctx.backend();
+		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
 		const failed: string[] = [];
 		const kept: string[] = [];
 		let restored = 0;
 		let removed = 0;
-		const referenced = await this.referencedKeys();
-		for (const prefix of [normalizePrefix(this.ctx.settings().keyPrefix)]) {
-			const objects = await this.listOrNothing(prefix);
-			const entries = trashEntries(objects, prefix);
+		// The storage's clock, if it tells it: a device clock far ahead must not make fresh
+		// entries look old enough to delete.
+		const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
+		const objects = await this.listOrNothing(prefix);
+		const entries = trashEntries(objects, prefix);
+		const old = oldTrashEntries(entries, now, days);
+		if (old.length) {
 			const inTrash = new Set(entries.map((e) => e.key));
-			// Sizes in place; unknown ones as NaN, so no decision rests on them.
-			const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.sizeKnown === false ? Number.NaN : o.size]));
-			// The storage's clock, if it tells it: a device clock far ahead must not make fresh
-			// entries look old enough to delete.
-			const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
-			const plan = planTrash(entries, referenced, inPlace, now, minDays);
-			kept.push(...plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`));
-			kept.push(...plan.sizeUnknown.map((e) => `${e.original} (${t("trash.sizeUnknown")})`));
-
-			const notBack = new Set<string>();
-			for (const e of plan.restore) {
+			const inPlace = new Set(objects.filter((o) => !inTrash.has(o.key)).map((o) => o.key));
+			const referenced = await this.referencedKeys();
+			const keep = new Set<string>();
+			for (const original of new Set(old.map((e) => e.original))) {
+				if (!referenced.has(original) || inPlace.has(original)) continue;
+				const newest = entries.filter((e) => e.original === original).reduce((a, b) => (newerThan(b, a) ? b : a));
 				try {
-					await relocate(backend, e.key, e.original, "copy", this.ctx.maxDeviceCopyBytes());
+					await relocate(backend, newest.key, original, "copy", this.ctx.maxDeviceCopyBytes());
 					restored++;
 				} catch (err) {
 					// 409: something is in place already, which is all a restore wants.
 					if ((err as { status?: number }).status === 409) continue;
-					notBack.add(e.original);
-					failed.push(`${e.original} (${messageOf(err)})`);
+					keep.add(original);
+					kept.push(`${original} (${messageOf(err)})`);
 				}
 			}
-
-			// A link may have arrived (sync) while the trash was listed: look once more right
-			// before deleting anything for good.
-			const latest = await this.referencedKeys();
-			// And keep listening while deleting: a note may still arrive between two deletions.
-			removed += await this.watchingLinks(latest, (watch) =>
-				this.removeCopies({ prefix, entries, candidates: plan.remove, notBack, inPlace, latest, watch, failed, kept }),
-			);
-
-			// Pointers whose file no longer exists anywhere (in place or in the trash) go too,
-			// judged from a fresh listing: files were put back and copies removed meanwhile.
-			for (const key of danglingPointers(await this.listOrNothing(prefix), prefix, [])) {
+			for (const e of old) {
+				if (keep.has(e.original)) continue;
 				try {
-					await backend.delete(key);
+					await backend.delete(e.key);
+					removed++;
 				} catch (err) {
-					// 404: removed a moment ago (above, or by another device). Only other errors count.
-					if ((err as { status?: number }).status !== 404) failed.push(`${key} (${t("trash.pointerLeft")})`);
+					// 404: gone already (moved back, or emptied by another device).
+					if ((err as { status?: number }).status !== 404) failed.push(`${e.original} (${messageOf(err)})`);
 				}
+			}
+		}
+		// Pointers whose file exists nowhere (in place or in the trash), judged from a fresh
+		// listing. Only pointers older than a day: a fresh one may belong to an upload that the
+		// listing caught half. Removing a pointer can at worst cost a later upload its shortcut.
+		const fresh = await this.listOrNothing(prefix);
+		const dayAgo = now - DAY_MS;
+		const settled = new Set(fresh.filter((o) => o.lastModified > 0 && o.lastModified < dayAgo).map((o) => o.key));
+		for (const key of danglingPointers(fresh, prefix, []).filter((k) => settled.has(k))) {
+			try {
+				await backend.delete(key);
+			} catch (err) {
+				if ((err as { status?: number }).status !== 404) failed.push(`${key} (${t("trash.pointerLeft")})`);
 			}
 		}
 		this.ctx.healer.forget();
 		return { removed, restored, failed, kept };
 	}
 
-	/**
-	 * Deletes trash copies for good, one by one, re-checking each against the storage and the
-	 * links (which keep arriving in `latest`), then drops the pointers of files gone for good.
-	 * A copy a linked file was just put back from is left for the next run: deleting it in the
-	 * same run raced with another device moving the file back under the same key.
-	 */
-	private async removeCopies(run: {
-		prefix: string;
-		entries: TrashEntry[];
-		candidates: TrashEntry[];
-		notBack: Set<string>;
-		inPlace: Map<string, number>;
-		latest: Set<string>;
-		/** The vault watcher: settle arriving notes, and whether it is quiet right now. */
-		watch: LinkWatch;
-		failed: string[];
-		kept: string[];
-	}): Promise<number> {
-		const backend = this.ctx.backend();
-		const gone = new Set<string>();
-		let removed = 0;
-		for (const e of run.candidates) {
-			// An older copy of a file whose newest copy did not come back stays.
-			if (run.notBack.has(e.original)) continue;
-			// First let arriving notes be read, then check, then delete at once: any waiting
-			// between the check and the delete would let another device change what was checked.
-			await run.watch.settled();
-			// Whenever the decision rests on the file being in place (a leftover) or on nobody
-			// linking it, ask the storage again right now: another device may have moved the
-			// file into this very copy meanwhile, making it the last one.
-			const checked = run.inPlace.has(e.original) || run.latest.has(e.original);
-			if (checked) {
-				const there = await exists(backend, e.original).catch(() => false);
-				if (!there) continue;
-				// The file is in place. This copy goes only if that file is provably intact
-				// (its content matches its name); otherwise this copy may be the good one.
-				if (!(await this.intact(e.original))) {
-					run.kept.push(`${e.original} (${t("trash.conflict")})`);
-					continue;
-				}
-			}
-			// A note that arrived (or is still being read) during the checks keeps this copy.
-			if (!run.watch.quiet() || (!checked && run.latest.has(e.original))) continue;
-			try {
-				await backend.delete(e.key);
-				removed++;
-				gone.add(e.key);
-			} catch (err) {
-				// 404: gone already (moved back by an atomic restore, or by another device).
-				if ((err as { status?: number }).status === 404) gone.add(e.key);
-				else run.failed.push(`${e.original} (${messageOf(err)})`);
-			}
-		}
-		// A note that arrived unreadable after the last candidate is reported too (it throws).
-		await run.watch.settled();
-		// Files gone for good (no copy left in the trash, none in place): their pointers go.
-		const keptCopies = new Set(run.entries.filter((e) => !gone.has(e.key)).map((e) => e.original));
-		for (const original of new Set(run.entries.filter((e) => gone.has(e.key)).map((e) => e.original))) {
-			if (keptCopies.has(original) || (await exists(backend, original).catch(() => true))) continue;
-			for (const key of await dropPointers(backend, original, [run.prefix])) run.failed.push(`${key} (${t("trash.pointerLeft")})`);
-		}
-		return removed;
-	}
-
-	/**
-	 * Whether the stored file at `key` is provably the file its name stands for: the hash of
-	 * its bytes (plain) or the keyed hash of its decrypted content (encrypted) matches the id
-	 * in the key. Larger files and encrypted files without the key on this device count as
-	 * not provable, so a copy of them in the trash is kept.
-	 */
-	private async intact(key: string): Promise<boolean> {
-		const tag = tagOf(key);
-		if (!tag) return false;
-		const backend = this.ctx.backend();
-		if (!sizeWithin((await backend.list(key).catch(() => [])).find((o) => o.key === key), VERIFY_MAX_BYTES)) return false;
+	/** "Empty trash": shows what would go and asks before deleting anything for good. */
+	async confirmEmptyTrash(): Promise<void> {
+		const days = Math.max(MIN_TRASH_DAYS, this.ctx.settings().trashEmptyDays);
+		let old: TrashEntry[];
 		try {
-			const data = await backend.get(key);
-			if (!isEncryptedKey(key)) return (await sha256Hex(data)).startsWith(tag);
-			const vaultKey = await this.ctx.readKey();
-			const id = encryptedId(key);
-			return id !== null && (await objectId(vaultKey, await sha256Hex(await decrypt(vaultKey, data)))) === id;
-		} catch {
-			return false;
+			const backend = this.ctx.backend();
+			const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
+			old = oldTrashEntries(await this.trashContents(), now, days);
+		} catch (err) {
+			new Notice(t("notice.error", { message: messageOf(err) }));
+			return;
 		}
+		if (!old.length) {
+			new Notice(t("trash.nothingOld", { days }));
+			return;
+		}
+		const size = formatBytes(old.reduce((sum, e) => sum + e.size, 0));
+		new ConfirmModal(this.ctx.app, t("trash.confirm.title"), t("trash.confirm.text", { count: old.length, size, days }), t("trash.confirm"), async () => {
+			const notice = new Notice(t("trash.emptying"), 0);
+			try {
+				const result = await this.emptyTrash(days);
+				const problems = [...result.kept, ...result.failed];
+				notice.setMessage(
+					t("trash.done", { removed: result.removed, restored: result.restored }) +
+						(problems.length ? ` ${t("move.failed", { list: problems.join(", ") })}` : ""),
+				);
+			} catch (err) {
+				notice.setMessage(t("notice.error", { message: messageOf(err) }));
+			}
+			window.setTimeout(() => notice.hide(), 10000);
+		}, true).open();
 	}
 
 	private async listOrNothing(prefix: string): Promise<StoredObject[]> {
@@ -801,13 +749,21 @@ class CleanupModal extends Modal {
 		return (await recentlyUsedKeys(backend, pointers, prefix, cutoff).catch(() => new Set([key]))).has(key);
 	}
 
-	/** One line about the trash. Keyhole does not empty it in this version (see the README). */
+	/** One line about the trash, with a way to empty it. */
 	private renderTrash(contentEl: HTMLElement): void {
 		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
 		const entries = trashEntries(this.objects, prefix);
 		if (!entries.length) return;
 		const size = formatBytes(entries.reduce((sum, o) => sum + o.size, 0));
-		new Setting(contentEl).setName(t("trash.summary", { count: entries.length, size })).setDesc(t("trash.summary.desc"));
+		new Setting(contentEl)
+			.setName(t("trash.summary", { count: entries.length, size }))
+			.setDesc(t("trash.summary.desc", { days: Math.max(MIN_TRASH_DAYS, this.ctx.settings().trashEmptyDays) }))
+			.addButton((b) =>
+				b.setButtonText(t("settings.trash.empty")).onClick(() => {
+					this.close();
+					void this.actions.confirmEmptyTrash();
+				}),
+			);
 	}
 
 	private updateButton(): void {

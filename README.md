@@ -103,24 +103,26 @@ To move everything at once, open the **File overview** and press **Move all**: e
 
 Deleting a link does not delete the file. **Clean up storage** compares your storage with the notes of this vault and lists files no note uses anymore; you pick what to remove. Only files that Keyhole uploaded under this vault's key prefix are listed, never other files in the same bucket. Files from the last 7 days are hidden by default, because notes on other devices may not have synced yet.
 
-### The trash, and why Keyhole never deletes for good
+### The trash, and when files are deleted for good
 
 Keyhole can never know for sure that a file is no longer needed. It only sees the notes on the device it runs on. A phone that has not synced for months, a laptop that was off, or a script that writes notes while Obsidian is closed may all still link a file that looks unused here. A file deleted from the storage is gone for every one of them.
 
-So **Keyhole does not delete files.** Removing a file (clean-up, or "Move to the trash in storage" on a file in a note) moves it to the trash: the folder `trash/<date>/<copy id>/` in your storage, next to the file (under the key prefix it was uploaded with). Every copy gets an id of its own, so a trash entry is never overwritten or reused.
+So **removing a file never deletes it.** Removing a file (clean-up, or "Move to the trash in storage" on a file in a note) moves it to the trash: the folder `trash/<date>/<copy id>/` in your storage, next to the file (under the key prefix it was uploaded with). Every copy gets an id of its own, so a trash entry is never overwritten or reused.
 
-- **Files come back on their own.** When a device needs a file that is in the trash (a note shows it, a video plays it), Keyhole brings it back to where it was. The old phone that syncs after months just works. On storage that can only copy (S3, servers without the move request), the copy in the trash stays where it is.
-- **Keyhole does not empty the trash in this version.** Deciding safely, across devices, which copies may go for good turned out to be harder than it looks: every approach we built and reviewed still had a way to lose a file when two devices acted at the same moment. Until there is one we trust, emptying is up to you.
-- **To free space**, delete old date folders under `trash/` in your storage with its own tools (the provider's web console, a file manager, `rclone`). Pick an age you are comfortable with, for example everything older than a few months: a device that has not synced for that long would lose those files. Files in `trash/` that a note still links come back on their own as long as they are there.
+- **Files come back on their own.** When a device needs a file that is in the trash (a note shows it, a video plays it), Keyhole brings it back to where it was. The old phone that syncs after months just works, as long as the file is still in the trash. On storage that can only copy (S3, servers without the move request), the copy in the trash stays where it is.
+- **Only "Empty trash" deletes for good, and only by age.** It deletes what has been in the trash for at least the number of days set in the settings (30 by default, never fewer). That is the whole rule: emptying does not try to find out whether some device still needs a file, because no check across devices can know that without a central coordinator, and every such check we built added new ways to lose a file. Before deleting, it puts back files that a note on this device links and that are missing, as a courtesy, not a promise.
+- **What that means for you:** pick the number of days to be longer than any of your devices goes without being used. A device that stays off for longer may find files gone that it still links. Keyhole never empties the trash on its own; you decide when.
+- **You can also delete old date folders under `trash/` yourself**, with your storage's own tools (the provider's web console, a file manager, `rclone`), or let the storage do it: S3, R2 and similar services can delete everything under `trash/` after a number of days with a lifecycle rule.
 
 Moving does not replace a file and never deletes one because something is in the way (one exception under "Known limits"). Days come from the storage's clock where it tells it, otherwise from the device's.
 
 #### Known limits
 
-These are deliberate: each one keeps a file rather than risk losing it.
+Most of these are deliberate: they keep a file rather than risk losing it.
 
-- **The trash grows until you empty it yourself** (see above). Clean-up and "Move to the trash in storage" never free space by themselves.
-- **Changing the key prefix leaves the old trash where it is.** Files trashed under an earlier prefix stay in `<old prefix>/trash/` and still come back on their own when a note needs them.
+- **The trash grows until you empty it** (see above). Clean-up and "Move to the trash in storage" never free space by themselves.
+- **Emptying the trash decides by age alone.** A file that a device not used for longer than the set number of days still links can be gone; so can a file another device brings back from the trash at the very moment it is deleted.
+- **Changing the key prefix leaves the old trash where it is.** Files trashed under an earlier prefix stay in `<old prefix>/trash/` and still come back on their own when a note needs them; emptying does not reach them.
 - **On a phone, files larger than 100 MB (or of unknown size) are not copied through the phone.** This only matters where the storage cannot move files itself; move such files to the trash on a computer.
 - **Copying through the device has a short window.** Where the storage cannot move or copy by itself (Keyhole servers before 0.8, WebDAV servers without move or copy, S3 services that do not support conditional copies), Keyhole checks that the target is free and then writes it. A file written to the same name by another device in that moment would be replaced. Because a name always stands for exactly one content, it would be replaced by the same file.
 - **The Keyhole server moves files only within one disk.** If its data folder spans several file systems (a mount inside it), a move across them is refused and Keyhole copies the file through the device instead, with the limits above.

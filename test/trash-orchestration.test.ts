@@ -60,64 +60,111 @@ async function keyFor(content: string, name: string): Promise<string> {
 	return `2026/11/${(await sha256Hex(new TextEncoder().encode(content))).slice(0, 16)}-${name}`;
 }
 
-describe("emptying the trash (Codex review, round 2)", () => {
-	it("keeps the last copy when another device moves the file into it meanwhile", async () => {
-		const key = await keyFor("report", "report.pdf");
-		const { actions, backend } = setup({ "Note.md": `![r](keyhole://main/${key})` });
-		await backend.put(key, bytes("report"));
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("report"));
-		// Right after this device listed the storage, another device moves the file into the
-		// identical trash copy (the server drops the source, 204).
-		const list = backend.list.bind(backend);
-		let listed = false;
-		backend.list = async (prefix) => {
-			const out = await list(prefix);
-			if (prefix === "" && !listed) {
-				listed = true;
-				await backend.delete(key);
-			}
-			return out;
-		};
-		await actions.emptyTrash(0);
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("report");
+const DAY = 24 * 3600 * 1000;
+const daysAgo = (n: number) => new Date(Date.now() - n * DAY).toISOString().slice(0, 10);
+
+describe("emptying the trash: by age only", () => {
+	it("deletes only entries at least N days old, and never fewer than 30", async () => {
+		const old = await keyFor("old", "old.pdf");
+		const recent = await keyFor("recent", "recent.pdf");
+		const fresh = await keyFor("fresh", "fresh.pdf");
+		const { actions, backend } = setup({});
+		await backend.put(`trash/${daysAgo(45)}/${SEED_ID}/${old}`, bytes("old"));
+		await backend.put(`trash/${daysAgo(10)}/${SEED_ID}/${recent}`, bytes("recent"));
+		await backend.put(`trash/${TODAY}/${SEED_ID}/${fresh}`, bytes("fresh"));
+		const result = await actions.emptyTrash(0); // asks for 0 days, gets 30
+		expect(result.removed).toBe(1);
+		expect(backend.objects.has(`trash/${daysAgo(45)}/${SEED_ID}/${old}`)).toBe(false);
+		expect(backend.text(`trash/${daysAgo(10)}/${SEED_ID}/${recent}`)).toBe("recent");
+		expect(backend.text(`trash/${TODAY}/${SEED_ID}/${fresh}`)).toBe("fresh");
+		expect((await actions.emptyTrash(60)).removed).toBe(0);
 	});
 
-	it("keeps a linked trash copy when the file in place is not what its name says", async () => {
-		const key = await keyFor("good bytes", "photo.jpg");
-		const { actions, backend } = setup({ "Note.md": `![p](keyhole://main/${key})` });
-		await backend.put(key, bytes("BAD  bytes")); // same length, different content
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("good bytes"));
-		const result = await actions.emptyTrash(0);
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("good bytes");
-		expect(result.kept.join(" ")).toContain(key);
-	});
-
-	it("removes a leftover once the file in place is provably the same", async () => {
+	it("decides by age alone: an old copy goes even if a file is in place under its key", async () => {
 		const key = await keyFor("photo", "photo.jpg");
 		const { actions, backend } = setup({ "Note.md": `![p](keyhole://main/${key})` });
 		await backend.put(key, bytes("photo"));
 		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("photo"));
-		await actions.emptyTrash(0);
+		await actions.emptyTrash(30);
 		expect(backend.objects.has(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe(false);
 		expect(backend.text(key)).toBe("photo");
 	});
 
-	it("finds links in YAML too, and drops the pointer only when the file is gone for good", async () => {
+	it("first puts back a missing file a note here links (from its newest copy), then deletes the old copies", async () => {
+		const key = await keyFor("linked", "linked.pdf");
+		const { actions, backend } = setup({ "Note.md": `[l](keyhole://main/${key})` });
+		await backend.put(`trash/2026-09-01/${SEED_ID}/${key}`, bytes("linked"));
+		await backend.put(`trash/2026-10-01/000000002-seed0002/${key}`, bytes("linked"));
+		const result = await actions.emptyTrash(30);
+		expect(result.restored).toBe(1);
+		expect(backend.text(key)).toBe("linked");
+		expect((await actions.trashContents()).length).toBe(0);
+	});
+
+	it("keeps the copies of a linked file it could not put back", async () => {
+		const key = await keyFor("stuck", "stuck.pdf");
+		const { actions, backend } = setup({ "Note.md": `[s](keyhole://main/${key})` });
+		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("stuck"));
+		const put = backend.put.bind(backend);
+		backend.put = async (k, data) => {
+			if (k === key) throw new Error("quota exceeded");
+			return put(k, data);
+		};
+		const result = await actions.emptyTrash(30);
+		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("stuck");
+		expect(result.kept.join(" ")).toContain(key);
+		expect(result.removed).toBe(0);
+	});
+
+	it("reads links in YAML, any text file whatever the case of its extension, and large NDJSON", async () => {
+		const yaml = await keyFor("a", "a.pdf");
+		const csv = await keyFor("sheet", "sheet.pdf");
+		const ndjson = await keyFor("export", "export.pdf");
+		// Larger than the 5 MB an earlier filter skipped, with the link at the end.
+		const filler = `{"row":"${"x".repeat(1000)}"}\n`.repeat(6 * 1024);
+		const { actions, backend } = setup({
+			"data.yaml": `file: keyhole://main/${yaml}\n`,
+			"DATA.CSV": `x;keyhole://main/${csv};y`,
+			"nb.ipynb": "{}",
+			"dump.ndjson": `${filler}{"file":"keyhole://main/${ndjson}"}\n`,
+		});
+		for (const [k, v] of [[yaml, "a"], [csv, "sheet"], [ndjson, "export"]] as const) await backend.put(`trash/2026-10-01/${SEED_ID}/${k}`, bytes(v));
+		expect((await actions.emptyTrash(30)).restored).toBe(3);
+		expect(backend.text(yaml)).toBe("a");
+		expect(backend.text(csv)).toBe("sheet");
+		expect(backend.text(ndjson)).toBe("export");
+	});
+
+	it("stops before deleting anything when a note cannot be read", async () => {
+		const key = await keyFor("one", "one.pdf");
+		const { actions, backend, vault } = setup({ "Broken.md": "" });
+		vault.unreadable.add("Broken.md");
+		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("one"));
+		await expect(actions.emptyTrash(30)).rejects.toThrow();
+		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("one");
+	});
+
+	it("drops pointers of files that exist nowhere, but not fresh ones and not ones whose file still exists", async () => {
 		const linked = await keyFor("a", "a.pdf");
 		const loose = await keyFor("b", "b.pdf");
-		const { actions, backend } = setup({ "data.yaml": `file: keyhole://main/${linked}\n` });
+		const young = await keyFor("c", "c.pdf");
+		const { actions, backend } = setup({ "Note.md": `[a](keyhole://main/${linked})` });
 		const index = new ContentIndex(() => backend, () => "");
 		await backend.put(`trash/2026-10-01/${SEED_ID}/${linked}`, bytes("a"));
 		await backend.put(`trash/2026-10-01/${SEED_ID}/${loose}`, bytes("b"));
 		await index.remember("1".repeat(64), linked, null);
 		await index.remember("2".repeat(64), loose, null);
-		await actions.emptyTrash(0);
+		backend.now = Date.now(); // a pointer written just now, for a file the listing does not show (yet)
+		await index.remember("3".repeat(64), young, null);
+		await actions.emptyTrash(30);
 		expect(backend.text(linked)).toBe("a"); // put back
-		expect(backend.objects.has(`trash/2026-10-01/${SEED_ID}/${loose}`)).toBe(false);
-		expect(backend.objects.has(pointerKey("", "2".repeat(64), loose))).toBe(false);
 		expect(backend.objects.has(pointerKey("", "1".repeat(64), linked))).toBe(true);
+		expect(backend.objects.has(pointerKey("", "2".repeat(64), loose))).toBe(false);
+		expect(backend.objects.has(pointerKey("", "3".repeat(64), young))).toBe(true);
 	});
+});
 
+describe("self-healing from the trash", () => {
 	it("brings back the later copy of the same day", async () => {
 		const key = await keyFor("v2", "doc.pdf");
 		const { backend } = setup({});
@@ -147,127 +194,7 @@ describe("removing", () => {
 	});
 });
 
-describe("emptying on copy-only storage", () => {
-	it("puts a linked file back in the first run and removes the leftover copy in the next", async () => {
-		const key = await keyFor("linked", "linked.pdf");
-		const { actions, backend } = setup({ "Note.md": `[l](keyhole://main/${key})` });
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("linked"));
-		expect((await actions.emptyTrash(0)).restored).toBe(1);
-		expect(backend.text(key)).toBe("linked");
-		await actions.emptyTrash(0);
-		expect((await actions.trashContents()).length).toBe(0);
-		expect(backend.text(key)).toBe("linked");
-	});
-
-	it("never deletes the key a file was just put back from (Codex regression)", async () => {
-		const key = await keyFor("moved", "moved.pdf");
-		const trashKey = `trash/2026-10-01/${SEED_ID}/${key}`;
-		const { actions, backend } = setup({ "Note.md": `[m](keyhole://main/${key})` });
-		await backend.put(trashKey, bytes("moved"));
-		// An atomic move back; right after it, another device moves the file into the same key again.
-		backend.move = async (from, to) => {
-			await backend.put(to, await backend.get(from));
-			await backend.delete(from);
-			if (from === trashKey) {
-				await backend.put(trashKey, await backend.get(to));
-				await backend.delete(to);
-			}
-			return true;
-		};
-		await actions.emptyTrash(0);
-		expect(backend.text(trashKey)).toBe("moved");
-	});
-});
-
-describe("links that arrive while emptying (Kimi review)", () => {
-	it("spares a file whose link syncs in between two deletions", async () => {
-		const first = await keyFor("first", "first.pdf");
-		const second = await keyFor("second", "second.pdf");
-		const { actions, backend, vault } = setup({});
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${first}`, bytes("first"));
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${second}`, bytes("second"));
-		// The note linking the second file arrives right after the first deletion.
-		const del = backend.delete.bind(backend);
-		backend.delete = async (key) => {
-			await del(key);
-			if (key.endsWith(first)) {
-				vault.arrive("Later.md", `![s](keyhole://main/${second})`);
-				await new Promise((r) => setTimeout(r, 0));
-			}
-		};
-		await actions.emptyTrash(0);
-		expect(backend.objects.has(`trash/2026-10-01/${SEED_ID}/${first}`)).toBe(false);
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${second}`)).toBe("second");
-	});
-
-	it("reads links in any text file, whatever the case of its extension", async () => {
-		const key = await keyFor("sheet", "sheet.pdf");
-		const { actions, backend } = setup({ "DATA.CSV": `x;keyhole://main/${key};y`, "nb.ipynb": "{}" });
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("sheet"));
-		await actions.emptyTrash(0);
-		expect(backend.text(key)).toBe("sheet");
-	});
-});
-
-describe("a note that arrives but cannot be read (Codex regression, second pass)", () => {
-	it("stops emptying instead of deleting without it", async () => {
-		const first = await keyFor("one", "one.pdf");
-		const second = await keyFor("two", "two.pdf");
-		const { actions, backend, vault } = setup({});
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${first}`, bytes("one"));
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${second}`, bytes("two"));
-		const del = backend.delete.bind(backend);
-		backend.delete = async (key) => {
-			await del(key);
-			if (key.endsWith(first)) {
-				vault.unreadable.add("Broken.md");
-				vault.arrive("Broken.md", `![t](keyhole://main/${second})`);
-			}
-		};
-		await expect(actions.emptyTrash(0)).rejects.toThrow();
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${second}`)).toBe("two");
-	});
-});
-
-describe("Codex regression, third pass", () => {
-	it("reads large files of any text format (NDJSON) for links", async () => {
-		const key = await keyFor("export", "export.pdf");
-		// Really larger than the 5 MB an earlier filter skipped, with the link at the end.
-		const filler = `{"row":"${"x".repeat(1000)}"}\n`.repeat(6 * 1024);
-		const { actions, backend } = setup({ "dump.ndjson": `${filler}{"file":"keyhole://main/${key}"}\n` });
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("export"));
-		await actions.emptyTrash(0);
-		expect(backend.text(key)).toBe("export");
-	});
-
-	it("keeps a copy whose link arrives while another copy is being checked", async () => {
-		const checkedKey = await keyFor("checked", "checked.pdf");
-		const lateKey = await keyFor("late", "late.pdf");
-		const { actions, backend, vault } = setup({});
-		await backend.put(checkedKey, bytes("checked")); // in place: its copy is a leftover and gets checked
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${checkedKey}`, bytes("checked"));
-		await backend.put(`trash/2026-10-01/${SEED_ID}/${lateKey}`, bytes("late"));
-		// While the storage is asked about the first file, a note linking the second one arrives.
-		const list = backend.list.bind(backend);
-		backend.list = async (prefix) => {
-			if (prefix === checkedKey) vault.arrive("Late.md", `![l](keyhole://main/${lateKey})`);
-			return list(prefix);
-		};
-		await actions.emptyTrash(0);
-		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${lateKey}`)).toBe("late");
-	});
-});
-
-describe("Codex regression, fourth pass", () => {
-	it("never deletes a key another device may be moving a file into (today's folder)", async () => {
-		const key = await keyFor("fresh", "fresh.pdf");
-		const { actions, backend } = setup({});
-		const todayKey = `trash/${TODAY}/${SEED_ID}/${key}`;
-		await backend.put(todayKey, bytes("fresh"));
-		await actions.emptyTrash(0);
-		expect(backend.text(todayKey)).toBe("fresh");
-	});
-
+describe("clean-up (Codex regression, fourth pass)", () => {
 	it("clean-up does not remove a file re-linked while it waited for arriving notes", async () => {
 		const key = await keyFor("relinked", "relinked.pdf");
 		const { actions, backend, vault } = setup({});

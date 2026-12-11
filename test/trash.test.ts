@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { copyObject, copySource } from "../src/storage/s3-copy";
 import type { SendRequest } from "../src/storage/multipart";
-import { listTrash, moveToTrash, parseTrashKey, planTrash, relocate, TooLargeToCopyError, trashEntries, trashKey, trashPrefixFor, TrashHealer, type TrashEntry } from "../src/trash";
+import { listTrash, moveToTrash, parseTrashKey, MIN_TRASH_DAYS, oldTrashEntries, relocate, TooLargeToCopyError, trashEntries, trashKey, trashPrefixFor, TrashHealer, type TrashEntry } from "../src/trash";
 import { bytes, MemoryBackend, SEED_ID, trashKeyOf } from "./memory-backend";
 
 const NOW = Date.parse("2026-12-11T15:00:00Z");
-const DAY_MS = 24 * 3600 * 1000;
 const KEY = "2026/11/0123456789abcdef-photo.jpg";
 
 describe("trash keys", () => {
@@ -204,74 +203,24 @@ describe("self-healing", () => {
 });
 
 describe("emptying", () => {
-	const entry = (original: string, day: string, size = 1): TrashEntry =>
-		trashEntries([{ key: `trash/${day}/${SEED_ID}/${original}`, size, lastModified: 0 }], "")[0] as TrashEntry;
-	const none = new Map<string, number>();
+	const entry = (original: string, day: string, lastModified = 0): TrashEntry =>
+		trashEntries([{ key: `trash/${day}/${SEED_ID}/${original}`, size: 1, lastModified }], "")[0] as TrashEntry;
 
-	it("puts back what a note still links and only removes what is old enough", () => {
-		const linked = entry(KEY, "2026-01-01");
-		const old = entry("2026/01/1111111111111111-old.jpg", "2026-10-01");
+	it("picks entries at least N days old, never fewer than MIN_TRASH_DAYS", () => {
+		const old = entry(KEY, "2026-10-01");
 		const recent = entry("2026/12/2222222222222222-recent.jpg", "2026-12-01");
-		const plan = planTrash([linked, old, recent], new Set([KEY]), none, NOW, 30);
-		expect(plan.restore).toEqual([linked]);
-		expect(plan.remove).toEqual([old]);
-	});
-
-	it("by hand (0 days) removes everything that no note links, except today's and yesterday's", () => {
-		const today = entry("2026/12/2222222222222222-today.jpg", "2026-12-11");
-		const yesterday = entry("2026/12/3333333333333333-yesterday.jpg", "2026-12-10");
-		const before = entry("2026/12/4444444444444444-before.jpg", "2026-12-09");
-		expect(planTrash([today, yesterday, before], new Set(), none, NOW, 0).remove).toEqual([before]);
-	});
-
-	it("lets leftovers of files that are back age out, keeps differing copies automatically, removes them by hand", () => {
-		const leftover = entry(KEY, "2026-12-01", 5);
-		const today = entry(KEY, "2026-12-11", 5);
-		const truncated = entry("2026/11/fedcba9876543210-video.mp4", "2026-11-01", 3);
-		const inPlace = new Map([
-			[KEY, 5],
-			["2026/11/fedcba9876543210-video.mp4", 9],
-		]);
-		const auto = planTrash([leftover, today, truncated], new Set([KEY]), inPlace, NOW, 30);
-		expect(auto.remove).toEqual([]);
-		expect(auto.restore).toEqual([]);
-		expect(auto.conflicts).toEqual([truncated]);
-		const byHand = planTrash([leftover, today, truncated], new Set([KEY]), inPlace, NOW, 0);
-		// Today's copy stays even by hand: another device may be moving a file into today's folder.
-		expect(byHand.remove).toEqual([leftover, truncated]);
-		expect(byHand.conflicts).toEqual([]);
-	});
-
-	it("a differing copy obeys the two-day rule too, and unknown or zero sizes never delete", () => {
-		const fresh = entry(KEY, "2026-12-11", 3);
-		const zero = entry("2026/01/5555555555555555-zero.jpg", "2026-01-01", 0);
-		const unknown = { ...entry("2026/01/6666666666666666-unknown.jpg", "2026-01-01", 0), sizeKnown: false };
-		const old = entry("2026/01/7777777777777777-old.jpg", "2026-01-01", 4);
-		const inPlace = new Map([
-			[KEY, 9],
-			["2026/01/7777777777777777-old.jpg", Number.NaN], // size in place unknown
-		]);
-		const plan = planTrash([fresh, zero, unknown, old], new Set(), inPlace, NOW, 0);
-		expect(plan.remove).toEqual([]);
-		expect(plan.conflicts).toEqual([fresh, old]);
-		expect(plan.sizeUnknown).toEqual([zero, unknown]); // kept, with the reason shown
+		expect(oldTrashEntries([old, recent], NOW, 0)).toEqual([old]);
+		expect(oldTrashEntries([old, recent], NOW, 5)).toEqual([old]);
+		expect(oldTrashEntries([old, recent], NOW, 365)).toEqual([]);
+		expect(MIN_TRASH_DAYS).toBe(30);
 	});
 
 	it("counts the age from the end of the day, or from the storage's date if later", () => {
-		const day = entry("2026/01/1111111111111111-a.jpg", "2026-11-11");
-		// 30 days after midnight, but not 30 days after the end of that day.
-		expect(planTrash([day], new Set(), none, Date.parse("2026-12-11T12:00:00Z"), 30).remove).toEqual([]);
-		// A device with a wrong clock filed it under a day long past; the storage knows better.
-		const skewed = { ...entry("2026/01/2222222222222222-b.jpg", "2001-01-01"), lastModified: NOW - DAY_MS };
-		expect(planTrash([skewed], new Set(), none, NOW, 30).remove).toEqual([]);
-	});
-
-	it("restores only the newest copy of a linked file; older same-size copies age out", () => {
-		const older = entry(KEY, "2026-01-01");
-		const newer = entry(KEY, "2026-12-10");
-		const plan = planTrash([older, newer], new Set([KEY]), none, NOW, 30);
-		expect(plan.restore).toEqual([newer]);
-		expect(plan.remove).toEqual([older]);
+		// 2026-11-10 ends 2026-11-11T00:00Z: exactly 30 days before NOW's midnight, plus 15 h.
+		expect(oldTrashEntries([entry(KEY, "2026-11-10")], NOW, 30)).toHaveLength(1);
+		expect(oldTrashEntries([entry(KEY, "2026-11-11")], NOW, 30)).toHaveLength(0);
+		// A device with its clock a year behind filed it under an old day; the storage's date says today.
+		expect(oldTrashEntries([entry(KEY, "2025-12-01", NOW - 3600 * 1000)], NOW, 30)).toHaveLength(0);
 	});
 });
 

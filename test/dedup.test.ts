@@ -3,7 +3,6 @@ import {
 	ContentIndex,
 	contentId,
 	danglingPointers,
-	dropPointers,
 	encodePointer,
 	exists,
 	isPointerKey,
@@ -187,19 +186,6 @@ describe("together with the trash", () => {
 		await index.remember(ORIGINAL, target, null);
 		expect(await index.find(ORIGINAL, null)).toBe(target);
 		expect(recovered).toEqual([target]);
-	});
-
-	it("drops the plain pointers of a removed file, and only those", async () => {
-		const backend = new MemoryBackend();
-		const index = new ContentIndex(() => backend, () => "vault/");
-		const key = `vault/${target}`;
-		const sameStart = `${ORIGINAL.slice(0, 16)}${"0".repeat(48)}`;
-		await index.remember(ORIGINAL, key, null);
-		await index.remember(sameStart, "vault/2026/12/abababababababab-other.jpg", null);
-		await dropPointers(backend, key, ["vault/"]);
-		expect(backend.objects.has(pointerKey("vault/", ORIGINAL, key))).toBe(false);
-		expect(backend.objects.has(pointerKey("vault/", sameStart, "vault/2026/12/abababababababab-other.jpg"))).toBe(true);
-		await expect(dropPointers(backend, "notes/readme.txt", ["vault/"])).resolves.toEqual([]);
 	});
 
 	it("finds pointers that lead nowhere from a listing alone", async () => {
