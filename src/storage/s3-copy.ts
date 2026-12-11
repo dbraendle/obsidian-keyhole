@@ -14,13 +14,17 @@ export function copySource(bucket: string, key: string): string {
 }
 
 /**
- * `onlyIfAbsent` sends `If-None-Match: *`, so the storage refuses (412) instead of replacing
- * an existing target. AWS supports it since October 2025; storages that do not may ignore it,
- * so callers check the target first as well.
+ * `onlyIfAbsent` makes the storage refuse (412) instead of replacing an existing target:
+ * `If-None-Match: *` for AWS (since October 2025), `cf-copy-destination-if-none-match: *` for
+ * Cloudflare R2, which ignores the standard header on copies. Storages that know neither may
+ * ignore both, so callers check the target first as well.
  */
 export async function copyObject(send: Send, creds: Credentials, bucket: string, fromKey: string, toUrl: URL, onlyIfAbsent = false): Promise<void> {
 	const headers: Record<string, string> = { "x-amz-copy-source": copySource(bucket, fromKey) };
-	if (onlyIfAbsent) headers["if-none-match"] = "*";
+	if (onlyIfAbsent) {
+		headers["if-none-match"] = "*";
+		headers["cf-copy-destination-if-none-match"] = "*";
+	}
 	const res = await send({
 		url: toUrl.toString(),
 		method: "PUT",

@@ -99,6 +99,16 @@ const copied = await call("GET", `/${bucket}/${enc(copyTo)}`);
 const copiedText = await copied.text();
 const sourceStill = await call("GET", `/${bucket}/${enc(copyFrom)}`);
 console.log("copy:", copied.status, copiedText === new TextDecoder().decode(copyContent) ? "content ok" : "CONTENT MISMATCH", "source:", sourceStill.status);
+// Conditional copy onto the occupied target: AWS refuses (412) since 2025-10; storages that
+// ignore the condition overwrite, which the plugin guards against by checking first.
+let conditional = "refused (412)";
+try {
+	await copyObject(send, creds, bucket, copyFrom, new URL(`${endpoint}/${bucket}/${enc(copyTo)}`), true);
+	conditional = "ignored: target replaced (the plugin checks first)";
+} catch (err) {
+	if (!String(err).includes("412")) conditional = `other error: ${String(err).slice(0, 120)}`;
+}
+console.log("copy onto an existing target with If-None-Match:", conditional);
 await call("DELETE", `/${bucket}/${enc(copyFrom)}`);
 await call("DELETE", `/${bucket}/${enc(copyTo)}`);
 if (!copied.ok || copiedText !== new TextDecoder().decode(copyContent) || !sourceStill.ok) process.exit(1);
