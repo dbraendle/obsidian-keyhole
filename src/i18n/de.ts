@@ -386,6 +386,8 @@ export const de: Record<TextKey, string> = {
 	"marks.confirm.text": "1 Datei ({size}) ist seit mindestens {days} Tagen zum Löschen vorgemerkt und wird endgültig aus deinem Speicher gelöscht. Verlinkt eine Notiz in diesem Vault sie, bleibt sie, und der Vermerk wird zurückgenommen. Bring vorher Keyhole auf allen Geräten auf 0.12: Ältere Versionen nehmen Vermerke nicht zurück. Ein Gerät, das so lange nicht benutzt wurde, braucht die Datei vielleicht noch; einmal gelöscht, lässt sie sich nicht zurückholen.|{count} Dateien ({size}) sind seit mindestens {days} Tagen zum Löschen vorgemerkt und werden endgültig aus deinem Speicher gelöscht. Dateien, die eine Notiz in diesem Vault verlinkt, bleiben, und ihr Vermerk wird zurückgenommen. Bring vorher Keyhole auf allen Geräten auf 0.12: Ältere Versionen nehmen Vermerke nicht zurück. Ein Gerät, das so lange nicht benutzt wurde, braucht manche davon vielleicht noch; einmal gelöscht, lassen sie sich nicht zurückholen.",
 	"marks.confirm": "Endgültig löschen",
 	"marks.deleting": "Keyhole: Vorgemerkte Dateien werden gelöscht …",
+	"marks.deletingProgress": "Keyhole: Vorgemerkte Dateien werden gelöscht … {done} von {count}",
+	"marks.stopped": "vorzeitig beendet: eine zwischendurch geänderte Notiz ließ sich nicht lesen ({error}), deshalb blieben die übrigen Dateien unangetastet",
 	"marks.done": "Keyhole: Vorgemerkte Dateien gelöscht. Gelöscht: {deleted}. Behalten, weil eine Notiz hier sie nutzt: {kept}.",
 	"marks.nothingOld": "Keyhole: Keine Datei ist seit {days} oder mehr Tagen zum Löschen vorgemerkt.",
 	"marks.noClock": "Dein Speicher nennt seine Uhrzeit nicht, deshalb kann Keyhole nicht sicher sagen, wie lange Dateien schon vorgemerkt sind. Es wurde nichts gelöscht.",

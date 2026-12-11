@@ -27,13 +27,27 @@ const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
 const SETUP_SEEN_KEY = "keyhole-setup-seen";
 /** Device-local: the hint about a missing secret or key was shown (one per reason). */
 const SETUP_HINT_KEY = "keyhole-setup-hint";
+/** Device-local: the files this device showed recently, for taking marks back (see marks.ts). */
+const SHOWN_KEY = "keyhole-shown";
+/** Writing the shown files waits this long, so a note full of pictures writes once. */
+const SHOWN_SAVE_DELAY_MS = 2000;
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
+	private shownPending: { data: unknown } | null = null;
+	private shownTimer = 0;
 	/** Takes back marks for deletion of files this device shows (see marks.ts). */
 	readonly keeper = new MarkKeeper(
 		() => this.getBackend(),
 		() => this.settings.keyPrefix,
+		() => Date.now(),
+		{
+			load: () => this.app.loadLocalStorage(SHOWN_KEY) as unknown,
+			save: (data) => {
+				this.shownPending = { data };
+				if (!this.shownTimer) this.shownTimer = window.setTimeout(() => this.saveShown(), SHOWN_SAVE_DELAY_MS);
+			},
+		},
 	);
 	private backend: StorageBackend | null = null;
 	private cache!: FileCache;
@@ -187,6 +201,8 @@ export default class KeyholePlugin extends Plugin {
 			this.registerEvent(this.app.workspace.on("window-open", (_win, win) => this.watchWindow(win)));
 			this.reapplyToolbar();
 			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
+			// Files shown offline last time: take their marks back now (one listing, reused when showing).
+			void this.keeper.sweep();
 		});
 
 		this.addCommand({
@@ -292,7 +308,16 @@ export default class KeyholePlugin extends Plugin {
 		});
 	}
 
+	private saveShown(): void {
+		window.clearTimeout(this.shownTimer);
+		this.shownTimer = 0;
+		if (!this.shownPending) return;
+		this.app.saveLocalStorage(SHOWN_KEY, this.shownPending.data);
+		this.shownPending = null;
+	}
+
 	onunload(): void {
+		this.saveShown();
 		this.restoreToolbar();
 		this.hint?.clear();
 		this.app.workspace.iterateAllLeaves((leaf) => leaf.view.containerEl.doc.body.removeClass("keyhole-limit-edit-height"));

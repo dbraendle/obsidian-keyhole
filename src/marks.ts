@@ -81,13 +81,27 @@ export function marksIn(objects: StoredObject[], prefix: string): Mark[] {
 	return objects.map((o) => parseMark(o, prefix)).filter((m): m is Mark => m !== null);
 }
 
-/** The marks under this (normalized) prefix. A missing folder means none. */
+function statusOf(err: unknown): number | undefined {
+	return (err as { status?: number } | null)?.status;
+}
+
+/**
+ * The marks under this (normalized) prefix. A missing folder means none. Credentials that may
+ * list exactly the vault's prefix (S3 policies match the listing prefix literally) are refused
+ * the folder of marks: then the whole prefix is listed and the marks picked from it.
+ */
 export async function listMarks(backend: StorageBackend, prefix: string): Promise<Mark[]> {
 	try {
 		return marksIn(await backend.list(`${prefix}${MARK_FOLDER}`), prefix);
 	} catch (err) {
 		// WebDAV answers 404 while there is no such folder.
-		if ((err as { status?: number }).status === 404) return [];
+		if (statusOf(err) === 404) return [];
+		if (statusOf(err) !== 403) throw err;
+	}
+	try {
+		return marksIn(await backend.list(prefix), prefix);
+	} catch (err) {
+		if (statusOf(err) === 404) return [];
 		throw err;
 	}
 }
@@ -107,9 +121,28 @@ export async function unmark(backend: StorageBackend, key: string): Promise<bool
 		await backend.delete(markKey);
 		return true;
 	} catch (err) {
-		if ((err as { status?: number }).status === 404) return false;
+		if (statusOf(err) === 404) return false;
 		throw err;
 	}
+}
+
+/**
+ * Takes a mark back only if there is one: reads the mark first, so credentials that may not
+ * delete (no s3:DeleteObject) are never asked to unless a mark is there. A refusal (403: S3
+ * answers so for a missing key without s3:ListBucket) or 404 counts as no mark. Rejects only
+ * if the mark exists and cannot be taken back, or the storage cannot be reached.
+ */
+export async function unmarkIfMarked(backend: StorageBackend, key: string): Promise<boolean> {
+	const markKey = markKeyOf(key);
+	if (!markKey) return false;
+	try {
+		await backend.get(markKey);
+	} catch (err) {
+		const status = statusOf(err);
+		if (status === 404 || status === 403) return false;
+		throw err;
+	}
+	return unmark(backend, key);
 }
 
 /** Whether the mark is still there right now (read, not listed: cheap on every backend). */
@@ -118,7 +151,7 @@ export async function stillMarked(backend: StorageBackend, mark: Mark): Promise<
 		await backend.get(mark.markKey);
 		return true;
 	} catch (err) {
-		if ((err as { status?: number }).status === 404) return false;
+		if (statusOf(err) === 404) return false;
 		throw err;
 	}
 }
@@ -132,26 +165,56 @@ export function oldMarks(marks: Mark[], now: number, days: number): Mark[] {
 	return marks.filter((m) => m.markedAt > 0 && now - m.markedAt >= minAge);
 }
 
+/** Device-local storage for the files this device showed (Obsidian's app.loadLocalStorage). */
+export interface ShownStore {
+	load(): unknown;
+	save(data: unknown): void;
+}
+
+/** How long a device remembers that it showed a file. */
+export const SHOWN_DAYS = 60;
+/** At most this many shown files are remembered (the most recently shown). */
+export const SHOWN_MAX = 3000;
+/** A file shown again is written down anew only after this long (keeps writes rare). */
+const SHOWN_REWRITE_MS = 5 * 60 * 1000;
 /**
- * Takes marks back for files this device uses: whenever a file is shown, it is still needed.
+ * A mark written up to this long after a file was last shown here still counts as written
+ * before the showing: the device's clock and the storage's may differ a little. Larger than
+ * SHOWN_REWRITE_MS, so a showing that was not written down anew is covered too.
+ */
+const SHOWN_SKEW_MS = 15 * 60 * 1000;
+
+/**
+ * Takes back marks for files this device uses: whenever a file is shown, it is still needed.
  * Works from a list of marks fetched now and then (one request per prefix every few
  * minutes), so showing a file costs nothing extra unless it is marked.
+ *
+ * The list may not know a fresh mark yet, and a file shown offline (from the cache) cannot
+ * be unmarked at that moment. So the device also remembers which files it showed and when
+ * (SHOWN_DAYS, at most SHOWN_MAX). Every time it fetches the list of marks, it takes back the
+ * marks of remembered files shown after the mark was written. A file shown only before it was
+ * marked keeps its mark: marking it was the later decision.
  */
 export class MarkKeeper {
-	private readonly listings = new Map<string, { at: number; ttl: number; keys: Promise<Set<string>> }>();
+	private readonly listings = new Map<string, { at: number; ttl: number; marks: Promise<Map<string, Mark>> }>();
+	/** Files this device showed, with when (device clock), oldest first. */
+	private shownAt: Map<string, number> | null = null;
+	private saveQueued = false;
 
 	constructor(
 		private readonly backend: () => StorageBackend,
 		private readonly prefix: () => string,
 		private readonly now: () => number = () => Date.now(),
+		private readonly store: ShownStore | null = null,
 	) {}
 
-	/** This device uses `key`: if it is marked, take the mark back (in the background). */
+	/** This device uses `key`: remember that, and if it is marked, take the mark back (in the background). */
 	used(key: string): void {
+		this.remember(key);
 		void this.takeBack(key).catch(() => undefined);
 	}
 
-	/** Like `used`, but resolves once done; true if a mark was taken back. */
+	/** Like `used` without remembering, but resolves once done; true if a mark was taken back. */
 	async takeBack(key: string): Promise<boolean> {
 		if (!markKeyOf(key)) return false;
 		const prefix = uploadPrefixOf(key, this.prefix());
@@ -162,24 +225,116 @@ export class MarkKeeper {
 		return removed;
 	}
 
+	/**
+	 * Checks the files this device showed against the marks, once per prefix (from the cached
+	 * list if it is fresh). For start-up: files shown offline last time are unmarked now.
+	 */
+	async sweep(): Promise<void> {
+		const prefixes = new Set([...this.shown().keys()].map((key) => uploadPrefixOf(key, "")));
+		for (const prefix of prefixes) await this.marked(prefix).catch(() => undefined);
+	}
+
+	/** This device marked `key`: its earlier showings here no longer count against the mark. */
+	markedHere(key: string): void {
+		if (this.shown().delete(key)) this.queueSave();
+	}
+
 	/** Forget the lists of marks (the settings changed, or this device marked files). */
 	forget(): void {
 		this.listings.clear();
 	}
 
-	private marked(prefix: string): Promise<Set<string>> {
+	private remember(key: string): void {
+		if (!markKeyOf(key)) return;
+		const shown = this.shown();
+		const now = this.now();
+		const last = shown.get(key);
+		if (last !== undefined && now - last < SHOWN_REWRITE_MS) return;
+		// Delete first, so the map stays ordered from oldest to newest.
+		shown.delete(key);
+		shown.set(key, now);
+		for (const oldest of shown.keys()) {
+			if (shown.size <= SHOWN_MAX) break;
+			shown.delete(oldest);
+		}
+		this.queueSave();
+	}
+
+	private shown(): Map<string, number> {
+		if (this.shownAt) return this.shownAt;
+		const shown = new Map<string, number>();
+		let data: unknown = null;
+		try {
+			data = this.store?.load();
+		} catch {
+			// Unreadable: start with nothing remembered.
+		}
+		const since = this.now() - SHOWN_DAYS * DAY_MS;
+		if (Array.isArray(data)) {
+			const entries = (data as unknown[])
+				.filter((e): e is [string, number] => Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "number")
+				.filter(([key, at]) => at >= since && markKeyOf(key) !== null)
+				.sort((a, b) => a[1] - b[1])
+				.slice(-SHOWN_MAX);
+			for (const [key, at] of entries) shown.set(key, at);
+		}
+		this.shownAt = shown;
+		return shown;
+	}
+
+	/** Writes the remembered files once for everything shown in the same moment. */
+	private queueSave(): void {
+		if (!this.store || this.saveQueued) return;
+		this.saveQueued = true;
+		void Promise.resolve().then(() => {
+			this.saveQueued = false;
+			const since = this.now() - SHOWN_DAYS * DAY_MS;
+			const entries = [...this.shown()].filter(([, at]) => at >= since);
+			try {
+				this.store?.save(entries);
+			} catch {
+				// Storage full or unavailable: remembering is a help, not a must.
+			}
+		});
+	}
+
+	/** Takes back the marks of remembered files under `prefix` that were shown after they were marked. */
+	private async sweepWith(prefix: string, marks: Map<string, Mark>): Promise<void> {
+		const due = [...this.shown()].filter(([key, at]) => {
+			const m = marks.get(key);
+			// A mark without a date may be younger than any showing: take it back.
+			return m !== undefined && uploadPrefixOf(key, "") === prefix && (m.markedAt === 0 || at >= m.markedAt - SHOWN_SKEW_MS);
+		});
+		await Promise.all(
+			due.map(async ([key]) => {
+				try {
+					await unmark(this.backend(), key);
+					marks.delete(key);
+				} catch {
+					// Tried again with the next list.
+				}
+			}),
+		);
+	}
+
+	private marked(prefix: string): Promise<Map<string, Mark>> {
 		const cached = this.listings.get(prefix);
-		if (cached && this.now() - cached.at < cached.ttl) return cached.keys;
+		if (cached && this.now() - cached.at < cached.ttl) return cached.marks;
 		const entry = {
 			at: this.now(),
 			ttl: LISTING_TTL_MS,
-			keys: listMarks(this.backend(), prefix).then((marks) => new Set(marks.map((m) => m.key))),
+			marks: Promise.resolve().then(async () => {
+				const list = await listMarks(this.backend(), prefix);
+				const marks = new Map(list.map((m) => [m.key, m]));
+				await this.sweepWith(prefix, marks);
+				return marks;
+			}),
 		};
 		// Offline: try again a little later, not on every file shown.
-		entry.keys.catch(() => {
+		entry.marks.catch(() => {
 			entry.ttl = FAILED_LISTING_TTL_MS;
 		});
 		this.listings.set(prefix, entry);
-		return entry.keys;
+		return entry.marks;
 	}
 }
