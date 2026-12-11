@@ -268,24 +268,23 @@ export class FileActions {
 	}
 
 	/**
-	 * Deletes trash entries at least `days` old for good (never fewer than MIN_TRASH_DAYS). Age
-	 * alone decides. As a courtesy, not a guarantee, a file that a note in this vault links and
-	 * that is missing is put back first (from its newest copy); if that fails, its copies stay.
-	 * Failures are collected, not thrown.
+	 * Deletes trash entries at least `days` old for good (never fewer than MIN_TRASH_DAYS), by the
+	 * storage's clock; without one it refuses. Age alone decides. `only` limits it to the entries
+	 * the user confirmed. As a courtesy, not a guarantee, a file that a note in this vault links
+	 * and that is missing is put back first (from its newest copy); if that fails, its copies
+	 * stay. Failures are collected, not thrown.
 	 */
-	async emptyTrash(days: number): Promise<{ removed: number; restored: number; failed: string[]; kept: string[] }> {
+	async emptyTrash(days: number, only?: Set<string>): Promise<{ removed: number; restored: number; failed: string[]; kept: string[] }> {
 		const backend = this.ctx.backend();
 		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
 		const failed: string[] = [];
 		const kept: string[] = [];
 		let restored = 0;
 		let removed = 0;
-		// The storage's clock, if it tells it: a device clock far ahead must not make fresh
-		// entries look old enough to delete.
-		const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
+		const now = await this.storageNow();
 		const objects = await this.listOrNothing(prefix);
 		const entries = trashEntries(objects, prefix);
-		const old = oldTrashEntries(entries, now, days);
+		const old = oldTrashEntries(entries, now, days, prefix).filter((e) => !only || only.has(e.key));
 		if (old.length) {
 			const inTrash = new Set(entries.map((e) => e.key));
 			const inPlace = new Set(objects.filter((o) => !inTrash.has(o.key)).map((o) => o.key));
@@ -298,8 +297,9 @@ export class FileActions {
 					await relocate(backend, newest.key, original, "copy", this.ctx.maxDeviceCopyBytes());
 					restored++;
 				} catch (err) {
-					// 409: something is in place already, which is all a restore wants.
-					if ((err as { status?: number }).status === 409) continue;
+					// 409: something is in the way. Only the file itself in place counts as back (a
+					// folder of that name, for example, does not).
+					if ((err as { status?: number }).status === 409 && (await exists(backend, original).catch(() => false))) continue;
 					keep.add(original);
 					kept.push(`${original} (${messageOf(err)})`);
 				}
@@ -332,27 +332,40 @@ export class FileActions {
 		return { removed, restored, failed, kept };
 	}
 
+	/**
+	 * The storage's clock. Emptying counts ages by it only: a device clock far ahead would make
+	 * fresh entries look old enough to delete, so without the storage's time nothing is deleted.
+	 */
+	private async storageNow(): Promise<number> {
+		const now = await this.ctx.backend().serverTime?.().catch(() => null);
+		if (typeof now !== "number") throw new Error(t("trash.noClock"));
+		return now;
+	}
+
 	/** "Empty trash": shows what would go and asks before deleting anything for good. */
 	async confirmEmptyTrash(): Promise<void> {
 		const days = Math.max(MIN_TRASH_DAYS, this.ctx.settings().trashEmptyDays);
+		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
 		let old: TrashEntry[];
 		try {
-			const backend = this.ctx.backend();
-			const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
-			old = oldTrashEntries(await this.trashContents(), now, days);
+			old = oldTrashEntries(await this.trashContents(), await this.storageNow(), days, prefix);
 		} catch (err) {
 			new Notice(t("notice.error", { message: messageOf(err) }));
 			return;
 		}
 		if (!old.length) {
+			// Nothing to delete, but pointers whose file is gone are still swept.
+			await this.emptyTrash(days, new Set()).catch(() => undefined);
 			new Notice(t("trash.nothingOld", { days }));
 			return;
 		}
+		// Exactly what the dialog announces: an entry that grows old enough meanwhile waits.
+		const confirmed = new Set(old.map((e) => e.key));
 		const size = formatBytes(old.reduce((sum, e) => sum + e.size, 0));
 		new ConfirmModal(this.ctx.app, t("trash.confirm.title"), t("trash.confirm.text", { count: old.length, size, days }), t("trash.confirm"), async () => {
 			const notice = new Notice(t("trash.emptying"), 0);
 			try {
-				const result = await this.emptyTrash(days);
+				const result = await this.emptyTrash(days, confirmed);
 				const problems = [...result.kept, ...result.failed];
 				notice.setMessage(
 					t("trash.done", { removed: result.removed, restored: result.restored }) +

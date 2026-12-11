@@ -210,7 +210,7 @@ export const de: Record<TextKey, string> = {
 	"settings.trashMoved.desc":
 		"Verschiebst du die lokalen Anhänge einer Notiz zu Keyhole, kommen die lokalen Dateien in den Papierkorb (wie unter „Dateien & Links“ eingestellt). Dateien, die andere Notizen noch nutzen, bleiben immer erhalten.",
 	"settings.prefix": "Ordner im Speicher",
-	"settings.prefix.desc": "Optional. Keyhole legt alle Uploads bei deinem Speicheranbieter in diesen Ordner. So bleiben sie getrennt von anderem im selben Speicher, zum Beispiel von einem zweiten Vault. Eine Änderung gilt nur für neue Uploads; bisherige Links funktionieren weiter.",
+	"settings.prefix.desc": "Optional. Keyhole legt alle Uploads bei deinem Speicheranbieter in diesen Ordner. So bleiben sie getrennt von anderem im selben Speicher, zum Beispiel von einem zweiten Vault. Eine Änderung gilt nur für neue Uploads; bisherige Links funktionieren weiter. Es darf keinen Ordner namens „trash“ oder „index“ enthalten.",
 	"settings.dedup": "Jede Datei nur einmal speichern",
 	"settings.dedup.desc":
 		"Vor dem Hochladen fragt Keyhole den Speicher, ob dieselbe Datei schon dort liegt (aus einem anderen Monat, unter anderem Namen oder von einem anderen Gerät), und verlinkt dann diese. Dafür legt es pro Datei einen kleinen Zeiger im Ordner „index“ ab. Die Dateien behalten ihre lesbaren Namen. Klappt die Abfrage nicht, wird die Datei einfach hochgeladen.",
@@ -385,12 +385,14 @@ export const de: Record<TextKey, string> = {
 	"settings.trash.empty.desc":
 		"Löscht alte Dateien endgültig aus dem Papierkorb. Keyhole leert den Papierkorb nie von selbst.",
 	"trash.nothingOld": "Keyhole: Im Papierkorb ist nichts älter als {days} Tage.",
+	"trash.noClock": "Dein Speicher nennt seine Uhrzeit nicht, deshalb kann Keyhole nicht sicher sagen, wie alt die Dateien im Papierkorb sind. Es wurde nichts gelöscht. Lösche alte Ordner unter „trash“ in deinem Speicher selbst.",
+	"upload.reservedPrefix": "Das Schlüsselpräfix „{prefix}“ enthält einen Ordner namens „trash“ oder „index“, die Keyhole selbst nutzt. Wähle in den Einstellungen ein anderes Präfix.",
 	"trash.pointerLeft": "ein Zeiger einer gelöschten Datei ließ sich nicht entfernen; es wird beim nächsten Mal erneut versucht",
 	"trash.tooLarge": "Diese Datei ({size}) ist zu groß, um über dieses Gerät in den Papierkorb verschoben zu werden: Dein Speicher kann Dateien nicht selbst verschieben. Entferne sie an einem Computer, oder aktualisiere den Keyhole-Server auf 0.8 oder neuer.",
 	"trash.noteUnreadable": "Die Notiz „{path}“ kam in der Zwischenzeit an, ließ sich aber nicht lesen; deshalb wurde nichts weiter entfernt. Versuch es später noch einmal.",
 	"trash.confirm.title": "Papierkorb leeren?",
 	"trash.confirm.text":
-		"1 Datei ({size}) liegt seit mindestens {days} Tagen im Papierkorb und wird endgültig aus deinem Speicher gelöscht. Verlinkt eine Notiz in diesem Vault sie und fehlt sie, legt Keyhole sie vorher zurück. Ein Gerät, das so lange nicht benutzt wurde, braucht sie vielleicht noch; einmal gelöscht, lässt sie sich nicht zurückholen.|{count} Dateien ({size}) liegen seit mindestens {days} Tagen im Papierkorb und werden endgültig aus deinem Speicher gelöscht. Dateien, die eine Notiz in diesem Vault verlinkt und die fehlen, werden vorher zurückgelegt. Ein Gerät, das so lange nicht benutzt wurde, braucht manche davon vielleicht noch; einmal gelöscht, lassen sie sich nicht zurückholen.",
+		"1 Datei ({size}) liegt seit mindestens {days} Tagen im Papierkorb und wird endgültig aus deinem Speicher gelöscht. Verlinkt eine Notiz in diesem Vault sie und fehlt sie, versucht Keyhole vorher, sie zurückzulegen; klappt das nicht, bleibt sie im Papierkorb. Ein Gerät, das so lange nicht benutzt wurde, braucht sie vielleicht noch; einmal gelöscht, lässt sie sich nicht zurückholen.|{count} Dateien ({size}) liegen seit mindestens {days} Tagen im Papierkorb und werden endgültig aus deinem Speicher gelöscht. Dateien, die eine Notiz in diesem Vault verlinkt und die fehlen, versucht Keyhole vorher zurückzulegen; was sich nicht zurücklegen lässt, bleibt im Papierkorb. Ein Gerät, das so lange nicht benutzt wurde, braucht manche davon vielleicht noch; einmal gelöscht, lassen sie sich nicht zurückholen.",
 	"trash.confirm": "Endgültig löschen",
 	"trash.emptying": "Keyhole: Papierkorb wird geleert …",
 	"trash.done":

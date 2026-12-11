@@ -209,18 +209,18 @@ describe("emptying", () => {
 	it("picks entries at least N days old, never fewer than MIN_TRASH_DAYS", () => {
 		const old = entry(KEY, "2026-10-01");
 		const recent = entry("2026/12/2222222222222222-recent.jpg", "2026-12-01");
-		expect(oldTrashEntries([old, recent], NOW, 0)).toEqual([old]);
-		expect(oldTrashEntries([old, recent], NOW, 5)).toEqual([old]);
-		expect(oldTrashEntries([old, recent], NOW, 365)).toEqual([]);
+		expect(oldTrashEntries([old, recent], NOW, 0, "")).toEqual([old]);
+		expect(oldTrashEntries([old, recent], NOW, 5, "")).toEqual([old]);
+		expect(oldTrashEntries([old, recent], NOW, 365, "")).toEqual([]);
 		expect(MIN_TRASH_DAYS).toBe(30);
 	});
 
 	it("counts the age from the end of the day, or from the storage's date if later", () => {
 		// 2026-11-10 ends 2026-11-11T00:00Z: exactly 30 days before NOW's midnight, plus 15 h.
-		expect(oldTrashEntries([entry(KEY, "2026-11-10")], NOW, 30)).toHaveLength(1);
-		expect(oldTrashEntries([entry(KEY, "2026-11-11")], NOW, 30)).toHaveLength(0);
+		expect(oldTrashEntries([entry(KEY, "2026-11-10")], NOW, 30, "")).toHaveLength(1);
+		expect(oldTrashEntries([entry(KEY, "2026-11-11")], NOW, 30, "")).toHaveLength(0);
 		// A device with its clock a year behind filed it under an old day; the storage's date says today.
-		expect(oldTrashEntries([entry(KEY, "2025-12-01", NOW - 3600 * 1000)], NOW, 30)).toHaveLength(0);
+		expect(oldTrashEntries([entry(KEY, "2025-12-01", NOW - 3600 * 1000)], NOW, 30, "")).toHaveLength(0);
 	});
 });
 

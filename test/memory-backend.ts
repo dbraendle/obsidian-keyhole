@@ -10,6 +10,8 @@ export class MemoryBackend implements StorageBackend {
 	/** Set to give the backend its own move or copy (like WebDAV, the Keyhole server, S3). */
 	move?: (from: string, to: string) => Promise<boolean>;
 	copy?: (from: string, to: string) => Promise<boolean>;
+	/** Set to give the backend a clock (the real backends read the storage's Date header). */
+	serverTime?: () => Promise<number | null>;
 
 	private check(): void {
 		if (this.fail) throw new Error("offline");

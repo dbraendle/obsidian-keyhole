@@ -37,6 +37,7 @@ function fakeVault(notes: Record<string, string>) {
 /** A FileActions on an in-memory storage, with a vault of notes given as text. */
 function setup(notes: Record<string, string>, settings: Partial<KeyholeSettings> = {}) {
 	const backend = new MemoryBackend();
+	backend.serverTime = async () => Date.now();
 	const s: KeyholeSettings = { ...DEFAULT_SETTINGS, keyPrefix: "", ...settings };
 	const vault = fakeVault(notes);
 	const ctx = {
@@ -142,6 +143,53 @@ describe("emptying the trash: by age only", () => {
 		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("one"));
 		await expect(actions.emptyTrash(30)).rejects.toThrow();
 		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("one");
+	});
+
+	it("keeps the only copy when putting back hits a conflict but the file is not there (a folder in the way)", async () => {
+		const key = await keyFor("only", "only.pdf");
+		const trashKey = `trash/2026-10-01/${SEED_ID}/${key}`;
+		const { actions, backend } = setup({ "Note.md": `[o](keyhole://main/${key})` });
+		await backend.put(trashKey, bytes("only"));
+		await backend.put(`${key}/inner.txt`, bytes("x")); // a folder named like the file
+		backend.move = async () => {
+			throw Object.assign(new Error("conflict"), { status: 409 });
+		};
+		const result = await actions.emptyTrash(30);
+		expect(backend.text(trashKey)).toBe("only");
+		expect(result.removed).toBe(0);
+		expect(result.kept.join(" ")).toContain(key);
+	});
+
+	it("deletes nothing when the storage does not tell its time", async () => {
+		const key = await keyFor("old", "old.pdf");
+		const { actions, backend } = setup({});
+		backend.serverTime = async () => null;
+		await backend.put(`trash/2026-10-01/${SEED_ID}/${key}`, bytes("old"));
+		await expect(actions.emptyTrash(30)).rejects.toThrow();
+		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${key}`)).toBe("old");
+	});
+
+	it("leaves alone what only looks like a trash entry: another vault's upload under a nested prefix", async () => {
+		const { actions, backend } = setup({}, { keyPrefix: "team/" });
+		// Vault B uses the prefix "team/trash/2026-10-01/000000001-seed0001/" (now refused for uploads).
+		const foreign = `team/trash/2026-10-01/${SEED_ID}/${await keyFor("b", "b.jpg")}`;
+		await backend.put(foreign, bytes("b"));
+		const own = `team/trash/2026-10-01/000000002-seed0002/team/${await keyFor("a", "a.jpg")}`;
+		await backend.put(own, bytes("a"));
+		await actions.emptyTrash(30);
+		expect(backend.text(foreign)).toBe("b");
+		expect(backend.objects.has(own)).toBe(false);
+	});
+
+	it("deletes only the entries that were confirmed", async () => {
+		const one = await keyFor("one", "one.pdf");
+		const two = await keyFor("two", "two.pdf");
+		const { actions, backend } = setup({});
+		await backend.put(`trash/2026-10-01/${SEED_ID}/${one}`, bytes("one"));
+		await backend.put(`trash/2026-10-01/${SEED_ID}/${two}`, bytes("two"));
+		const result = await actions.emptyTrash(30, new Set([`trash/2026-10-01/${SEED_ID}/${one}`]));
+		expect(result.removed).toBe(1);
+		expect(backend.text(`trash/2026-10-01/${SEED_ID}/${two}`)).toBe("two");
 	});
 
 	it("drops pointers of files that exist nowhere, but not fresh ones and not ones whose file still exists", async () => {

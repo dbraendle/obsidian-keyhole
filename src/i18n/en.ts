@@ -219,7 +219,7 @@ export const en = {
 	"settings.trashMoved.desc":
 		"When you move a note's local attachments to Keyhole, the local files go to the trash (as set in Obsidian's Files & links settings). Files that other notes still use are always kept.",
 	"settings.prefix": "Key prefix",
-	"settings.prefix.desc": "Optional. Keyhole puts all uploads into this folder at your storage provider, which keeps them apart from other things in the same storage, for example another vault. Changing it only affects new uploads; existing links keep working.",
+	"settings.prefix.desc": "Optional. Keyhole puts all uploads into this folder at your storage provider, which keeps them apart from other things in the same storage, for example another vault. Changing it only affects new uploads; existing links keep working. It must not contain a folder named \"trash\" or \"index\".",
 	"settings.dedup": "Store each file only once",
 	"settings.dedup.desc":
 		"Before uploading, Keyhole asks the storage whether the same file is already there (uploaded in another month, under another name or from another device) and links that one instead. For this it keeps a small pointer per file in the folder \"index\". Files keep their readable names. If the look-up fails, the file is simply uploaded.",
@@ -398,12 +398,14 @@ export const en = {
 	"settings.trash.empty": "Empty trash",
 	"settings.trash.empty.desc": "Deletes old files from the trash for good. Keyhole never empties the trash on its own.",
 	"trash.nothingOld": "Keyhole: nothing in the trash is older than {days} days.",
+	"trash.noClock": "Your storage does not tell its time, so Keyhole cannot tell safely how old the files in the trash are. Nothing was deleted. Delete old folders under \"trash\" in your storage yourself.",
+	"upload.reservedPrefix": "The key prefix \"{prefix}\" contains a folder named \"trash\" or \"index\", which Keyhole reserves. Choose another prefix in the settings.",
 	"trash.pointerLeft": "a pointer of a deleted file could not be removed; it is tried again next time",
 	"trash.tooLarge": "This file ({size}) is too large to be moved to the trash through this device: your storage cannot move files itself. Remove it on a computer, or update the Keyhole server to 0.8 or later.",
 	"trash.noteUnreadable": "The note \"{path}\" arrived meanwhile but could not be read, so nothing more was removed. Try again later.",
 	"trash.confirm.title": "Empty the trash?",
 	"trash.confirm.text":
-		"1 file ({size}) has been in the trash for at least {days} days and will be deleted from your storage for good. If a note in this vault links it and it is missing, Keyhole puts it back first. A device that has not been used for that long may still need it; once deleted, it cannot be brought back.|{count} files ({size}) have been in the trash for at least {days} days and will be deleted from your storage for good. Files that a note in this vault links and that are missing are put back first. A device that has not been used for that long may still need some of them; once deleted, they cannot be brought back.",
+		"1 file ({size}) has been in the trash for at least {days} days and will be deleted from your storage for good. If a note in this vault links it and it is missing, Keyhole tries to put it back first; if that fails, the file stays in the trash. A device that has not been used for that long may still need it; once deleted, it cannot be brought back.|{count} files ({size}) have been in the trash for at least {days} days and will be deleted from your storage for good. Keyhole first tries to put back files that a note in this vault links and that are missing; those it cannot put back stay in the trash. A device that has not been used for that long may still need some of them; once deleted, they cannot be brought back.",
 	"trash.confirm": "Delete for good",
 	"trash.emptying": "Keyhole: emptying the trash…",
 	"trash.done":

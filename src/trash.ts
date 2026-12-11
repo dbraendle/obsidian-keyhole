@@ -22,7 +22,7 @@
  * copy another device has just put into the trash again. Emptying removes such leftovers by age.
  */
 import { exists } from "./dedup";
-import { isValidKey, normalizePrefix } from "./link";
+import { isUploadKey, isValidKey, normalizePrefix } from "./link";
 import { mimeOf } from "./mime";
 import { sizeWithin, type StorageBackend, type StoredObject } from "./storage/backend";
 
@@ -236,8 +236,12 @@ export class TrashHealer {
  * The trash entries emptying deletes: at least `days` old (never fewer than MIN_TRASH_DAYS).
  * Age alone decides; links are not part of this decision (see FileActions.emptyTrash).
  */
-export function oldTrashEntries(entries: TrashEntry[], now: number, days: number): TrashEntry[] {
+export function oldTrashEntries(entries: TrashEntry[], now: number, days: number, prefix: string): TrashEntry[] {
 	const minAge = Math.max(days, MIN_TRASH_DAYS) * DAY_MS;
+	// Only copies of files Keyhole uploaded under this very prefix: the trash lives next to the
+	// file, so anything else (a hand-written key, another vault's upload under a nested prefix)
+	// is not this vault's to delete. Such entries stay until removed by hand.
+	entries = entries.filter((e) => isUploadKey(e.original, prefix));
 	// Counted from the end of the day in the key (the time of day is not recorded), or from the
 	// storage's date if that is later: a device with a wrong clock (a day long past) must not
 	// make a fresh entry look old. WebDAV keeps old dates on MOVE, so its date never makes an
