@@ -24,7 +24,7 @@ function blocks(xml: string, name: string): string[] {
 export function parseS3List(xml: string): { objects: StoredObject[]; next: string | null } {
 	const objects = blocks(xml, "Contents").map((c) => ({
 		key: tag(c, "Key") ?? "",
-		size: Number(tag(c, "Size") ?? 0),
+		...sizeOf(tag(c, "Size")),
 		lastModified: Date.parse(tag(c, "LastModified") ?? "") || 0,
 	}));
 	const truncated = (tag(xml, "IsTruncated") ?? "").toLowerCase() === "true";
@@ -36,7 +36,14 @@ export interface DavEntry {
 	path: string;
 	collection: boolean;
 	size: number;
+	sizeKnown: boolean;
 	lastModified: number;
+}
+
+/** A size from a listing; missing or invalid means unknown, never a silent 0. */
+function sizeOf(text: string | null | undefined): { size: number; sizeKnown: boolean } {
+	const size = text === null || text === undefined || text.trim() === "" ? Number.NaN : Number(text);
+	return Number.isFinite(size) && size >= 0 ? { size, sizeKnown: true } : { size: 0, sizeKnown: false };
 }
 
 /** WebDAV PROPFIND (Depth: 1) multistatus → entries. */
@@ -52,7 +59,7 @@ export function parseDavList(xml: string): DavEntry[] {
 		return {
 			path,
 			collection: /<(?:[\w-]+:)?collection\b/i.test(r),
-			size: Number(tag(r, "getcontentlength") ?? 0),
+			...sizeOf(tag(r, "getcontentlength")),
 			lastModified: Date.parse(tag(r, "getlastmodified") ?? "") || 0,
 		};
 	});
@@ -66,9 +73,11 @@ export function parseKeyholeList(json: unknown): StoredObject[] {
 		if (typeof item !== "object" || item === null) continue;
 		const { key, size, lastModified } = item as Record<string, unknown>;
 		if (typeof key !== "string" || !key) continue;
+		const known = typeof size === "number" && Number.isFinite(size) && size >= 0;
 		out.push({
 			key,
-			size: typeof size === "number" && Number.isFinite(size) ? size : 0,
+			size: known ? size : 0,
+			sizeKnown: known,
 			lastModified: typeof lastModified === "number" && Number.isFinite(lastModified) ? lastModified : 0,
 		});
 	}

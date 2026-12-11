@@ -165,7 +165,9 @@ export class Uploader {
 		const prepared = file !== original;
 		const id = await contentId(
 			prepared ? await hashOf(original, original.size > MULTIPART_THRESHOLD_BYTES) : hash,
-			prepared ? renditionOf(preparation) : null,
+			// The output format too: a device that writes JPEG (iOS) must not link another device's
+			// WebP under a .jpg name, and the other way round.
+			prepared ? `${renditionOf(preparation)};type=${file.type}` : null,
 		);
 
 		const pointer = settings.dedupUploads ? await pointerId(id, vaultKey) : null;

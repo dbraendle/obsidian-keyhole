@@ -3,18 +3,39 @@ import { sha256Hex } from "../src/crypto";
 import { ContentIndex, pointerKey } from "../src/dedup";
 import { FileActions, type FilesContext } from "../src/files";
 import { DEFAULT_SETTINGS, type KeyholeSettings } from "../src/settings";
+import { TFile } from "obsidian";
 import { TrashHealer } from "../src/trash";
 import { bytes, MemoryBackend } from "./memory-backend";
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
+/** A vault whose notes are text in a map; `arrive` adds a note and tells the listeners, like a sync. */
+function fakeVault(notes: Record<string, string>) {
+	const listeners: ((file: unknown) => void)[] = [];
+	const file = (path: string) => Object.assign(Object.create(TFile.prototype) as TFile, { path, extension: path.split(".").pop() ?? "" });
+	const files = () => Object.keys(notes).map(file);
+	return {
+		getFiles: files,
+		cachedRead: async (f: { path: string }) => notes[f.path] ?? "",
+		on: (_name: string, cb: (file: unknown) => void) => {
+			listeners.push(cb);
+			return cb;
+		},
+		offref: (ref: (file: unknown) => void) => listeners.splice(listeners.indexOf(ref), 1),
+		arrive: (path: string, text: string) => {
+			notes[path] = text;
+			for (const cb of [...listeners]) cb(file(path));
+		},
+	};
+}
+
 /** A FileActions on an in-memory storage, with a vault of notes given as text. */
 function setup(notes: Record<string, string>, settings: Partial<KeyholeSettings> = {}) {
 	const backend = new MemoryBackend();
 	const s: KeyholeSettings = { ...DEFAULT_SETTINGS, keyPrefix: "", trashPrefixes: [], ...settings };
-	const files = Object.keys(notes).map((path) => ({ path, extension: path.split(".").pop() ?? "" }));
+	const vault = fakeVault(notes);
 	const ctx = {
-		app: { vault: { getFiles: () => files, cachedRead: async (f: { path: string }) => notes[f.path] ?? "" } },
+		app: { vault },
 		settings: () => s,
 		backend: () => backend,
 		resolver: { invalidate: async () => undefined },
@@ -26,7 +47,7 @@ function setup(notes: Record<string, string>, settings: Partial<KeyholeSettings>
 		maxDeviceCopyBytes: () => Number.POSITIVE_INFINITY,
 		canEncrypt: () => false,
 	} as unknown as FilesContext;
-	return { actions: new FileActions(ctx), backend, settings: s, notes };
+	return { actions: new FileActions(ctx), backend, settings: s, notes, vault };
 }
 
 /** A key named after its content, as Keyhole uploads it. */
@@ -132,5 +153,35 @@ describe("emptying on copy-only storage", () => {
 		expect(result.restored).toBe(1);
 		expect(backend.text(key)).toBe("linked");
 		expect((await actions.trashContents()).length).toBe(0);
+	});
+});
+
+describe("links that arrive while emptying (Kimi review)", () => {
+	it("spares a file whose link syncs in between two deletions", async () => {
+		const first = await keyFor("first", "first.pdf");
+		const second = await keyFor("second", "second.pdf");
+		const { actions, backend, vault } = setup({});
+		await backend.put(`trash/2026-10-01/${first}`, bytes("first"));
+		await backend.put(`trash/2026-10-01/${second}`, bytes("second"));
+		// The note linking the second file arrives right after the first deletion.
+		const del = backend.delete.bind(backend);
+		backend.delete = async (key) => {
+			await del(key);
+			if (key.endsWith(first)) {
+				vault.arrive("Later.md", `![s](keyhole://main/${second})`);
+				await new Promise((r) => setTimeout(r, 0));
+			}
+		};
+		await actions.emptyTrash(0);
+		expect(backend.objects.has(`trash/2026-10-01/${first}`)).toBe(false);
+		expect(backend.text(`trash/2026-10-01/${second}`)).toBe("second");
+	});
+
+	it("reads links in any text file, whatever the case of its extension", async () => {
+		const key = await keyFor("sheet", "sheet.pdf");
+		const { actions, backend } = setup({ "DATA.CSV": `x;keyhole://main/${key};y`, "nb.ipynb": "{}" });
+		await backend.put(`trash/2026-10-01/${key}`, bytes("sheet"));
+		await actions.emptyTrash(0);
+		expect(backend.text(key)).toBe("sheet");
 	});
 });

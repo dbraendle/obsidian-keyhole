@@ -64,8 +64,9 @@ describe("Keyhole server listing", () => {
 				{ key: "b.png", size: "big" },
 			]),
 		).toEqual([
-			{ key: "2026/11/a.png", size: 3, lastModified: 5 },
-			{ key: "b.png", size: 0, lastModified: 0 },
+			{ key: "2026/11/a.png", size: 3, sizeKnown: true, lastModified: 5 },
+			// An unusable size is unknown, not a silent 0 that would pass every size limit.
+			{ key: "b.png", size: 0, sizeKnown: false, lastModified: 0 },
 		]);
 		expect(parseKeyholeList({ key: "a" })).toEqual([]);
 	});

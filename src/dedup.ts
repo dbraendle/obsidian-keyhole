@@ -229,7 +229,9 @@ export async function recentlyUsedKeys(backend: StorageBackend, objects: StoredO
 	const out = new Set<string>();
 	await runLimited(recent, 4, async (o) => {
 		const pointer = parsePointer(new TextDecoder().decode(await backend.get(o.key)));
-		if (pointer) out.add(pointer.target);
+		// A recent pointer that cannot be read as one leaves its file unknown: fail, don't guess.
+		if (!pointer) throw new Error(`Unreadable pointer ${o.key}`);
+		out.add(pointer.target);
 	});
 	return out;
 }

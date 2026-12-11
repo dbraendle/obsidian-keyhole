@@ -327,7 +327,13 @@ export default class KeyholePlugin extends Plugin {
 		// Synced settings may hold anything: keep only strings, in an array of our own.
 		const prefixes: unknown = data.trashPrefixes;
 		this.settings.trashPrefixes = Array.isArray(prefixes) ? prefixes.filter((p): p is string => typeof p === "string").map(normalizePrefix) : [];
-		this.knownPrefix = normalizePrefix(this.settings.keyPrefix);
+		// Settings reloaded from another device may bring a new prefix: remember the old one first.
+		const prefix = normalizePrefix(this.settings.keyPrefix);
+		if (this.knownPrefix !== null && this.knownPrefix !== prefix && !this.settings.trashPrefixes.includes(this.knownPrefix)) {
+			this.settings.trashPrefixes.push(this.knownPrefix);
+			void this.saveData(this.settings);
+		}
+		this.knownPrefix = prefix;
 	}
 
 	/** The key prefix as last seen, to remember its trash folder when the setting changes. */

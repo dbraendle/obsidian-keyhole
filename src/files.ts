@@ -8,7 +8,7 @@ import { kindOf } from "./mime";
 import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
-import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
+import { sizeWithin, TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
 import { danglingPointers, dropPointers, exists, recentlyUsedKeys, tagOf } from "./dedup";
 import { sha256Hex } from "./crypto";
 import { decrypt, objectId } from "./e2e/format";
@@ -40,11 +40,24 @@ export function graceCutoff(now: number): number {
 	return now - CLEANUP_GRACE_DAYS * 24 * 3600 * 1000;
 }
 
-/** Files whose text may hold Keyhole links: clean-up and emptying the trash look into all of them. */
-const LINKING_EXTENSIONS = new Set([
-	"md", "markdown", "mdx", "canvas", "txt", "excalidraw", "html", "htm", "xml", "svg",
-	"json", "yaml", "yml", "toml", "base", "csv", "tsv", "org", "rst", "adoc", "tex",
+/**
+ * Files that cannot hold Keyhole links as text. Everything else in the vault is read when
+ * deciding what may be removed (notes, canvases, CSV, YAML, code, logs …): it is safer to
+ * read a file too many than to miss a link.
+ */
+const BINARY_EXTENSIONS = new Set([
+	"png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "heif", "bmp", "tif", "tiff", "ico",
+	"mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "mp4", "m4v", "mov", "webm", "mkv", "avi",
+	"pdf", "zip", "gz", "tgz", "tar", "7z", "rar", "dmg", "exe", "woff", "woff2", "ttf", "otf",
+	"sqlite", "db", "bin", "psd", "docx", "xlsx", "pptx", "odt", "ods", "odp", "khe",
 ]);
+/** Larger files are not read for links (they are not notes). */
+const LINK_SCAN_MAX_BYTES = 20 * 1024 * 1024;
+
+/** Whether a vault file may hold Keyhole links as text. */
+function mayLink(file: { extension: string; stat?: { size: number } }): boolean {
+	return !BINARY_EXTENSIONS.has(file.extension.toLowerCase()) && (file.stat?.size ?? 0) <= LINK_SCAN_MAX_BYTES;
+}
 
 /** Leftovers are only verified (and removed) up to this size; larger ones are kept. */
 const VERIFY_MAX_BYTES = 50 * 1024 * 1024;
@@ -225,7 +238,6 @@ export class FileActions {
 				const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
 				// The pointer stays while the file is in the trash: a new upload of it brings it back.
 				await moveToTrash(backend, key, normalizePrefix(settings.keyPrefix), now, this.ctx.maxDeviceCopyBytes());
-				await this.rememberTrashPrefix(key);
 			} else {
 				await backend.delete(key);
 				leftovers.push(...(await dropPointers(backend, key, [settings.keyPrefix, trashPrefixFor(key, settings.keyPrefix)])));
@@ -239,9 +251,14 @@ export class FileActions {
 				}
 				throw err;
 			}
+			// Without the trash the file is gone for good, however that happened: its pointers go.
+			if (!settings.trashEnabled) leftovers.push(...(await dropPointers(backend, key, [settings.keyPrefix, trashPrefixFor(key, settings.keyPrefix)])));
 		} finally {
 			this.ctx.healer.forget();
 		}
+		// Remembered after the move, outside the "already gone" handling: if saving fails, the
+		// user hears about it instead of the trash folder silently going unseen.
+		if (settings.trashEnabled) await this.rememberTrashPrefix(key);
 		return leftovers;
 	}
 
@@ -284,7 +301,10 @@ export class FileActions {
 			const entries = trashEntries(objects, prefix);
 			const inTrash = new Set(entries.map((e) => e.key));
 			const inPlace = new Map(objects.filter((o) => !inTrash.has(o.key)).map((o) => [o.key, o.size]));
-			const plan = planTrash(entries, referenced, inPlace, Date.now(), minDays);
+			// The storage's clock, if it tells it: a device clock far ahead must not make fresh
+			// entries look old enough to delete.
+			const now = (await backend.serverTime?.().catch(() => null)) ?? Date.now();
+			const plan = planTrash(entries, referenced, inPlace, now, minDays);
 			kept.push(...plan.conflicts.map((e) => `${e.original} (${t("trash.conflict")})`));
 
 			const notBack = new Set<string>();
@@ -305,43 +325,11 @@ export class FileActions {
 			// A link may have arrived (sync) while the trash was listed: look once more right
 			// before deleting anything for good.
 			const latest = await this.referencedKeys();
-			const gone = new Set<string>();
-			// Emptied by hand: a copy that was just put back by copying is a leftover now and goes
-			// in the same run (with the same checks), so one run empties the trash.
+			// And keep listening while deleting: a note may still arrive between two deletions.
 			const candidates = minDays === 0 ? [...plan.remove, ...back.filter((e) => !plan.remove.includes(e))] : plan.remove;
-			for (const e of candidates) {
-				// An older copy of a file whose newest copy did not come back stays.
-				if (notBack.has(e.original)) continue;
-				// Whenever the decision rests on the file being in place (a leftover) or on nobody
-				// linking it, ask the storage again right now: another device may have moved the
-				// file into this very copy meanwhile, making it the last one.
-				if (inPlace.has(e.original) || latest.has(e.original) || back.includes(e)) {
-					const there = await exists(backend, e.original).catch(() => false);
-					if (!there) continue;
-					// The file is in place. This copy goes only if that file is provably intact
-					// (its content matches its name); otherwise this copy may be the good one.
-					if (!(await this.intact(e.original))) {
-						kept.push(`${e.original} (${t("trash.conflict")})`);
-						continue;
-					}
-				}
-				try {
-					await backend.delete(e.key);
-					removed++;
-					gone.add(e.key);
-				} catch (err) {
-					// 404: gone already (moved back by an atomic restore, or by another device).
-					if ((err as { status?: number }).status === 404) gone.add(e.key);
-					else failed.push(`${e.original} (${messageOf(err)})`);
-				}
-			}
-
-			// Files gone for good (no copy left in the trash, none in place): their pointers go.
-			const keptCopies = new Set(entries.filter((e) => !gone.has(e.key)).map((e) => e.original));
-			for (const original of new Set(entries.filter((e) => gone.has(e.key)).map((e) => e.original))) {
-				if (keptCopies.has(original) || (await exists(backend, original).catch(() => true))) continue;
-				for (const key of await dropPointers(backend, original, [prefix])) failed.push(`${key} (${t("trash.pointerLeft")})`);
-			}
+			removed += await this.watchingLinks(latest, () =>
+				this.removeCopies({ prefix, entries, candidates, notBack, inPlace, back, latest, failed, kept }),
+			);
 
 			// Pointers whose file no longer exists anywhere (in place or in the trash) go too,
 			// judged from a fresh listing: files were put back and copies removed meanwhile.
@@ -359,6 +347,61 @@ export class FileActions {
 	}
 
 	/**
+	 * Deletes trash copies for good, one by one, re-checking each against the storage and the
+	 * links (which keep arriving in `latest`), then drops the pointers of files gone for good.
+	 * Emptied by hand, `candidates` also holds copies a linked file was just put back from:
+	 * they are leftovers now and go in the same run, with the same checks.
+	 */
+	private async removeCopies(run: {
+		prefix: string;
+		entries: TrashEntry[];
+		candidates: TrashEntry[];
+		notBack: Set<string>;
+		inPlace: Map<string, number>;
+		back: TrashEntry[];
+		latest: Set<string>;
+		failed: string[];
+		kept: string[];
+	}): Promise<number> {
+		const backend = this.ctx.backend();
+		const gone = new Set<string>();
+		let removed = 0;
+		for (const e of run.candidates) {
+			// An older copy of a file whose newest copy did not come back stays.
+			if (run.notBack.has(e.original)) continue;
+			// Whenever the decision rests on the file being in place (a leftover) or on nobody
+			// linking it, ask the storage again right now: another device may have moved the
+			// file into this very copy meanwhile, making it the last one.
+			if (run.inPlace.has(e.original) || run.latest.has(e.original) || run.back.includes(e)) {
+				const there = await exists(backend, e.original).catch(() => false);
+				if (!there) continue;
+				// The file is in place. This copy goes only if that file is provably intact
+				// (its content matches its name); otherwise this copy may be the good one.
+				if (!(await this.intact(e.original))) {
+					run.kept.push(`${e.original} (${t("trash.conflict")})`);
+					continue;
+				}
+			}
+			try {
+				await backend.delete(e.key);
+				removed++;
+				gone.add(e.key);
+			} catch (err) {
+				// 404: gone already (moved back by an atomic restore, or by another device).
+				if ((err as { status?: number }).status === 404) gone.add(e.key);
+				else run.failed.push(`${e.original} (${messageOf(err)})`);
+			}
+		}
+		// Files gone for good (no copy left in the trash, none in place): their pointers go.
+		const keptCopies = new Set(run.entries.filter((e) => !gone.has(e.key)).map((e) => e.original));
+		for (const original of new Set(run.entries.filter((e) => gone.has(e.key)).map((e) => e.original))) {
+			if (keptCopies.has(original) || (await exists(backend, original).catch(() => true))) continue;
+			for (const key of await dropPointers(backend, original, [run.prefix])) run.failed.push(`${key} (${t("trash.pointerLeft")})`);
+		}
+		return removed;
+	}
+
+	/**
 	 * Whether the stored file at `key` is provably the file its name stands for: the hash of
 	 * its bytes (plain) or the keyed hash of its decrypted content (encrypted) matches the id
 	 * in the key. Larger files and encrypted files without the key on this device count as
@@ -368,8 +411,7 @@ export class FileActions {
 		const tag = tagOf(key);
 		if (!tag) return false;
 		const backend = this.ctx.backend();
-		const size = (await backend.list(key).catch(() => [])).find((o) => o.key === key)?.size;
-		if (size === undefined || size > VERIFY_MAX_BYTES) return false;
+		if (!sizeWithin((await backend.list(key).catch(() => [])).find((o) => o.key === key), VERIFY_MAX_BYTES)) return false;
 		try {
 			const data = await backend.get(key);
 			if (!isEncryptedKey(key)) return (await sha256Hex(data)).startsWith(tag);
@@ -429,11 +471,29 @@ export class FileActions {
 		// Generous on purpose: this decides what may be removed. Any storage name counts (a link
 		// written before the name was changed still means this file), and so do text formats
 		// besides notes and canvases.
-		const files = vault.getFiles().filter((f) => LINKING_EXTENSIONS.has(f.extension));
+		const files = vault.getFiles().filter((f) => mayLink(f));
 		for (const file of files) {
 			for (const key of keysLinkedIn(await vault.cachedRead(file))) keys.add(key);
 		}
 		return keys;
+	}
+
+	/**
+	 * Keys linked by notes that change while `run` works (a sync bringing in a note during a
+	 * long emptying). They join `into` as they arrive, so a file linked meanwhile is spared.
+	 */
+	async watchingLinks<T>(into: Set<string>, run: () => Promise<T>): Promise<T> {
+		const { vault } = this.ctx.app;
+		const read = (file: unknown) => {
+			if (!(file instanceof TFile) || !mayLink(file)) return;
+			void vault.cachedRead(file).then((text) => keysLinkedIn(text).forEach((k) => into.add(k)), () => undefined);
+		};
+		const refs = [vault.on("modify", read), vault.on("create", read), vault.on("rename", read)];
+		try {
+			return await run();
+		} finally {
+			for (const ref of refs) vault.offref(ref);
+		}
 	}
 
 	cleanup(): void {
@@ -746,10 +806,17 @@ class CleanupModal extends Modal {
 		if (!tag) return false;
 		const backend = this.ctx.backend();
 		const cutoff = graceCutoff(Date.now());
-		const pointers = (await backend.list(`${prefix}index/`).catch(() => [])).filter(
+		// If the pointers cannot be read, assume it was linked again: leave the file alone.
+		let listed: StoredObject[];
+		try {
+			listed = await backend.list(`${prefix}index/`);
+		} catch {
+			return true;
+		}
+		const pointers = listed.filter(
 			(o) => o.key.endsWith(`-${tag}`) && (o.lastModified === 0 || o.lastModified >= cutoff),
 		);
-		return (await recentlyUsedKeys(backend, pointers, prefix, cutoff)).has(key);
+		return (await recentlyUsedKeys(backend, pointers, prefix, cutoff).catch(() => new Set([key]))).has(key);
 	}
 
 	/** One line about the trash, with a way to empty it. */
@@ -798,8 +865,11 @@ class CleanupModal extends Modal {
 				window.setTimeout(() => notice.hide(), 8000);
 				return;
 			}
+			// Notes arriving while files are moved still count.
+			const linked = new Set<string>();
+			await this.actions.watchingLinks(linked, async () => {
 			for (const key of keys) {
-				if (!still.has(key)) continue;
+				if (!still.has(key) || linked.has(key)) continue;
 				try {
 					// Linked again (another device rewrote its pointer) since the check above? Leave it.
 					if (!this.includeRecent && (await this.linkedAgainRecently(key, prefix))) continue;
@@ -811,6 +881,7 @@ class CleanupModal extends Modal {
 					failed.push(`${key} (${messageOf(err)})`);
 				}
 			}
+			});
 			notice.setMessage(t(trash ? "cleanup.trashed" : "cleanup.done", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
 			window.setTimeout(() => notice.hide(), 8000);
 			this.selected.clear();

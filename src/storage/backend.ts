@@ -41,7 +41,10 @@ export interface StorageBackend {
 
 export interface StoredObject {
 	key: string;
+	/** Bytes; 0 if the storage did not tell (then `sizeKnown` is false). */
 	size: number;
+	/** False if the storage gave no (valid) size: limits must treat the file as too large. */
+	sizeKnown?: boolean;
 	/** Milliseconds since the epoch; 0 if unknown. */
 	lastModified: number;
 }
@@ -54,6 +57,11 @@ export class StorageError extends Error {
 		super(message);
 		this.name = "StorageError";
 	}
+}
+
+/** True if the object's size is known and at most `limit`. */
+export function sizeWithin(object: StoredObject | undefined, limit: number): boolean {
+	return object !== undefined && object.sizeKnown !== false && object.size <= limit;
 }
 
 /** The time in a response's Date header, or null. */

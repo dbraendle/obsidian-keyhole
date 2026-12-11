@@ -20,7 +20,7 @@
 import { exists } from "./dedup";
 import { isValidKey, normalizePrefix } from "./link";
 import { mimeOf } from "./mime";
-import type { StorageBackend, StoredObject } from "./storage/backend";
+import { sizeWithin, type StorageBackend, type StoredObject } from "./storage/backend";
 
 // A day, optionally with ".2", ".3" … when another version of the same key was trashed that day.
 const TRASH_RE = /^trash\/(\d{4}-\d{2}-\d{2})(?:\.(\d{1,2}))?\/(.+)$/;
@@ -95,16 +95,22 @@ export async function relocate(
 	mode: "move" | "copy",
 	maxDeviceCopyBytes = Number.POSITIVE_INFINITY,
 ): Promise<void> {
-	if (mode === "copy" && backend.copy && (await backend.copy(from, to))) return;
+	let copied = false;
+	let copyTried = false;
+	if (mode === "copy" && backend.copy) {
+		copyTried = true;
+		if (await backend.copy(from, to)) return;
+	}
 	// An atomic move is fine for both: there is no moment with two copies or none.
 	if (backend.move && (await backend.move(from, to))) return;
-	if (!(backend.copy && (await backend.copy(from, to)))) {
+	if (backend.copy && !copyTried) copied = await backend.copy(from, to);
+	if (!copied) {
 		// A plain PUT would replace whatever is at the target: check first.
 		if (await exists(backend, to)) throw Object.assign(new Error("Another file is already at the target"), { status: 409 });
 		if (Number.isFinite(maxDeviceCopyBytes)) {
 			// Unknown size counts as too large: the download would have to fit into memory.
-			const size = (await backend.list(from)).find((o) => o.key === from)?.size;
-			if (size === undefined || size > maxDeviceCopyBytes) throw new TooLargeToCopyError(size ?? Number.POSITIVE_INFINITY);
+			const listed = (await backend.list(from)).find((o) => o.key === from);
+			if (!sizeWithin(listed, maxDeviceCopyBytes)) throw new TooLargeToCopyError(listed?.sizeKnown === false ? Number.POSITIVE_INFINITY : (listed?.size ?? Number.POSITIVE_INFINITY));
 		}
 		await backend.put(to, await backend.get(from), mimeOf(from));
 	}

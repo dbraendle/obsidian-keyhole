@@ -147,8 +147,8 @@ describe("storage listings", () => {
 			<NextContinuationToken>abc==</NextContinuationToken></ListBucketResult>`;
 		const page = parseS3List(xml);
 		expect(page.objects).toEqual([
-			{ key: "notes/2026/11/a&b.png", size: 7727029, lastModified: Date.parse("2026-11-20T13:51:20.718Z") },
-			{ key: "notes/x.pdf", size: 388, lastModified: Date.parse("2026-11-01T00:00:00Z") },
+			{ key: "notes/2026/11/a&b.png", size: 7727029, sizeKnown: true, lastModified: Date.parse("2026-11-20T13:51:20.718Z") },
+			{ key: "notes/x.pdf", size: 388, sizeKnown: true, lastModified: Date.parse("2026-11-01T00:00:00Z") },
 		]);
 		expect(page.next).toBe("abc==");
 	});
@@ -159,8 +159,8 @@ describe("storage listings", () => {
 			<d:response><d:href>/dav/keyhole/2026/a%20b.png</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>12</d:getcontentlength><d:getlastmodified>Fri, 20 Nov 2026 12:00:00 GMT</d:getlastmodified></d:prop></d:propstat></d:response>
 		</d:multistatus>`;
 		expect(parseDavList(xml)).toEqual([
-			{ path: "/dav/keyhole/2026/", collection: true, size: 0, lastModified: 0 },
-			{ path: "/dav/keyhole/2026/a b.png", collection: false, size: 12, lastModified: Date.parse("Fri, 20 Nov 2026 12:00:00 GMT") },
+			{ path: "/dav/keyhole/2026/", collection: true, size: 0, sizeKnown: false, lastModified: 0 },
+			{ path: "/dav/keyhole/2026/a b.png", collection: false, size: 12, sizeKnown: true, lastModified: Date.parse("Fri, 20 Nov 2026 12:00:00 GMT") },
 		]);
 	});
 });

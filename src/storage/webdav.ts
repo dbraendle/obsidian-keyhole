@@ -130,7 +130,7 @@ export class HttpBackend implements StorageBackend {
 				const key = entry.path.slice(basePath.length).replace(/\/$/, "");
 				if (!key || key === folder.replace(/\/$/, "")) continue;
 				if (entry.collection) queue.push(`${key}/`);
-				else if (key.startsWith(prefix)) out.push({ key, size: entry.size, lastModified: entry.lastModified });
+				else if (key.startsWith(prefix)) out.push({ key, size: entry.size, sizeKnown: entry.sizeKnown, lastModified: entry.lastModified });
 			}
 		}
 		return out;
