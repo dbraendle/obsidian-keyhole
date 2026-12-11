@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { sha256Hex } from "./crypto";
 import { objectId } from "./e2e/format";
 import { encryptedId, isEncryptedKey, typeName, type KeyholeRef } from "./link";
-import { mimeOf } from "./mime";
+import { kindOf, mimeOf } from "./mime";
 import type { StorageBackend } from "./storage/backend";
 
 export interface ResolverOptions {
@@ -120,10 +120,22 @@ export class Resolver {
 	/** Called after an upload: the bytes are already here, so cache them right away. */
 	async prime(ref: KeyholeRef, data: ArrayBuffer | Blob, stored?: ArrayBuffer): Promise<void> {
 		const opts = this.options();
+		const type = mimeOf(typeName(ref));
 		// A Blob (e.g. a picked file) is referenced, not copied into memory.
-		const blob = new Blob([data], { type: mimeOf(typeName(ref)) });
+		const blob = new Blob([data], { type });
 		const id = this.cacheId(ref.key);
-		this.remember(id, blob);
+		const kind = kindOf(typeName(ref));
+		if (kind !== "audio" && kind !== "video") {
+			// Pictures and other files: a picked file may serve directly (pictures reload on error).
+			this.remember(id, blob);
+		} else {
+			// Audio and video are never kept as a reference to a picked file: on phones it can stop
+			// being readable once the app was in the background, and the player then stays black.
+			// Only bytes already in memory are kept (an unencrypted upload read as a whole); otherwise
+			// playback streams or downloads, like on every other device.
+			const plain = data instanceof ArrayBuffer ? data : !isEncryptedKey(ref.key) && stored ? stored : null;
+			if (plain) this.remember(id, new Blob([plain], { type }));
+		}
 		// The offline cache holds what the storage holds: ciphertext for encrypted files.
 		const forCache = isEncryptedKey(ref.key) ? (stored ? new Blob([stored]) : null) : blob;
 		if (forCache && opts.cacheEnabled && forCache.size <= opts.cacheMaxFileBytes) {
@@ -178,6 +190,21 @@ export class Resolver {
 		}
 		this.inflight.delete(id);
 		await this.cache.delete(id).catch(() => undefined);
+	}
+
+	/**
+	 * Drops the in-memory copy of a file but keeps the offline copy, e.g. after a player failed
+	 * to load its URL (an in-memory URL can stop working on phones after the app was suspended).
+	 */
+	forgetInMemory(ref: KeyholeRef): void {
+		const id = this.cacheId(ref.key);
+		const entry = this.memory.get(id);
+		if (entry) {
+			URL.revokeObjectURL(entry.url);
+			this.memoryBytes -= entry.blob.size;
+			this.memory.delete(id);
+		}
+		this.inflight.delete(id);
 	}
 
 	/** Drops in-memory URLs, e.g. after the storage settings changed. */

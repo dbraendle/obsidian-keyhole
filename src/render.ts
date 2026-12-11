@@ -212,6 +212,18 @@ export class Renderer {
 				media.setAttr("playsinline", "");
 				if (width) media.setAttr("width", width);
 			}
+			// If the player cannot load the URL (an in-memory URL can die on phones while the app is in
+			// the background), drop the in-memory copy and try once more from the offline copy, a
+			// stream or a download.
+			media.addEventListener("error", () => {
+				if (media.dataset.keyholeRetried) return;
+				media.dataset.keyholeRetried = "1";
+				this.resolver.forgetInMemory(ref);
+				void this.resolver
+					.mediaUrl(ref)
+					.then((url) => media.setAttr("src", url))
+					.catch((err) => this.replaceWithError(el, ref, err));
+			});
 			this.resolver
 				.mediaUrl(ref)
 				.then((url) => media.setAttr("src", url))
