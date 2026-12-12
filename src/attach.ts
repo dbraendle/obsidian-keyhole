@@ -32,6 +32,9 @@ interface Added {
  * in between, a failed upload or the app being closed, the note keeps a working local
  * attachment, which the hint bar and "move" can upload later.
  */
+/** How long a problem with an upload stays on screen. */
+const ERROR_NOTICE_MS = 10000;
+
 export class Attacher {
 	constructor(private readonly ctx: AttachContext) {}
 
@@ -90,8 +93,9 @@ export class Attacher {
 	/** Saves the files into the vault, links them in the note, then moves them to the storage. */
 	async attach(files: File[], editor: Editor, note: TFile): Promise<void> {
 		const { app, migrator } = this.ctx;
-		const first = files[0];
-		const progress = new Notice(t("notice.uploading", { count: files.length, name: first ? nameFor(first) : "" }), 0);
+		// No notice while uploading: the note shows the files at once, and the link changes quietly
+		// when the upload is confirmed. On phones a notice covers the app's top bar. Only problems
+		// are reported, and those notices go away on their own.
 
 		// 1. Into the vault, one file at a time (each one is read into memory while it is written).
 		const added: Added[] = [];
@@ -103,13 +107,10 @@ export class Attacher {
 				const link = app.fileManager.generateMarkdownLink(file, note.path);
 				added.push({ file, data, link: link.startsWith("!") ? link : `!${link}` });
 			} catch (err) {
-				new Notice(t("notice.saveFailed", { name, reason: messageOf(err) }), 0);
+				new Notice(t("notice.saveFailed", { name, reason: messageOf(err) }), ERROR_NOTICE_MS);
 			}
 		}
-		if (!added.length) {
-			progress.hide();
-			return;
-		}
+		if (!added.length) return;
 
 		// 2. Into the note: from here on the note shows the files, whatever happens to the upload.
 		try {
@@ -117,36 +118,24 @@ export class Attacher {
 		} catch (err) {
 			// The files are in the vault, just not linked: nothing is lost, but nothing is uploaded either.
 			for (const a of added) migrator.busy.delete(a.file);
-			progress.hide();
-			new Notice(t("notice.linkFailed", { reason: messageOf(err) }), 0);
+			new Notice(t("notice.linkFailed", { reason: messageOf(err) }), ERROR_NOTICE_MS);
 			this.ctx.onSettled?.();
 			return;
 		}
 
 		// 3. Up to the storage, a few at a time: on phones every upload holds a lot of the file in memory.
-		let done = 0;
-		let uploaded = 0;
 		await runLimited(added, UPLOAD_CONCURRENCY, async ({ file, link, data }) => {
 			const name = file.name;
 			try {
 				const result = await migrator.moveAdded(file, note, link, data);
-				if (result.rewritten) uploaded++;
-				else new Notice(t("notice.linkChanged", { name }), 10000);
+				if (!result.rewritten) new Notice(t("notice.linkChanged", { name }), ERROR_NOTICE_MS);
 			} catch (err) {
-				new Notice(t("notice.uploadFailedKept", { name, reason: messageOf(err) }), 0);
+				new Notice(t("notice.uploadFailedKept", { name, reason: messageOf(err) }), ERROR_NOTICE_MS);
 			} finally {
 				migrator.busy.delete(file);
 				this.ctx.onSettled?.();
 			}
-			done++;
-			if (added.length > 1) progress.setMessage(t("notice.uploadedProgress", { done, count: added.length }));
 		});
-		if (!uploaded) {
-			progress.hide();
-			return;
-		}
-		progress.setMessage(t("notice.uploadedDone", { count: uploaded, name: added[0]?.file.name ?? "" }));
-		window.setTimeout(() => progress.hide(), 3000);
 	}
 
 	/**
