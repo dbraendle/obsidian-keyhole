@@ -1,21 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { lacksPrefix, prefixProblem, suggestedPrefix } from "../src/prefix";
+import { prefixProblem, suggestedPrefix } from "../src/prefix";
 
 describe("folder in storage", () => {
-	it("must not be empty or unusable", () => {
-		expect(prefixProblem("")).toBe("empty");
-		expect(prefixProblem("  / // ")).toBe("empty");
+	it("may be empty (the top level), never unusable", () => {
+		expect(prefixProblem("")).toBeNull();
+		expect(prefixProblem("  / // ")).toBeNull();
 		expect(prefixProblem("notes")).toBeNull();
 		expect(prefixProblem("team/notes/")).toBeNull();
 		expect(prefixProblem("my vault")).toBe("invalid");
 		expect(prefixProblem("a/../b")).toBe("invalid");
 		expect(prefixProblem(".hidden")).toBe("invalid");
-	});
-
-	it("tells a vault without one", () => {
-		expect(lacksPrefix("")).toBe(true);
-		expect(lacksPrefix("/")).toBe(true);
-		expect(lacksPrefix("notes/")).toBe(false);
 	});
 
 	it("suggests a usable folder from the vault's name", () => {

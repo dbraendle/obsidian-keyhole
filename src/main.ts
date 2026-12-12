@@ -25,8 +25,8 @@ import { confirmMoveAll } from "./move-all";
 import { MarkKeeper, MIN_MARK_DAYS, SweepRunner } from "./marks";
 import { cursorTargetFor, menuTargetFor } from "./embed-target";
 import { placeCursorAfterEmbed } from "./editor-cursor";
-import { judgeKey, writeVaultFile, type KeyJudgement } from "./vault-key";
-import { lacksPrefix } from "./prefix";
+import { judgeKey, readVaultFile, updateVaultFile, type KeyJudgement, type VaultFileRead } from "./vault-key";
+import { claimLocation, guardWrites, judgeLocation, otherVaultFolders } from "./vault-identity";
 
 const MB = 1024 * 1024;
 const LINK_RE = /keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi;
@@ -47,11 +47,21 @@ const SWEEP_INTERVAL_MS = 30 * 60 * 1000;
 const DEVICE_USED_KEY = "keyhole-device-used";
 /** Device-local: the vault ids this device used for its keychain entries (see keychain.ts). */
 const VAULT_IDS_KEY = "keyhole-vault-ids";
-/** Device-local: the warning about a vault without a folder in storage was shown. */
-const PREFIX_WARNED_KEY = "keyhole-prefix-warned";
 
-/** Making a key the vault's key: "unchecked" if the storage could not be asked (then nothing changed). */
-export type KeySetupResult = "ok" | "other-key" | "unchecked";
+/**
+ * Making a key the vault's key: "unchecked" if the storage could not be asked, "other-vault" if
+ * the place in the storage belongs to another vault (then nothing changed).
+ */
+export type KeySetupResult = "ok" | "other-key" | "unchecked" | "other-vault";
+
+/**
+ * Whether this vault may write where its settings point (see vault-identity.ts): "ok", or held
+ * back because this folder ("folder") or the bucket's top level ("bucket") belongs to another vault.
+ */
+export type LocationState = "ok" | "folder" | "bucket";
+
+/** The answer to "is it this vault?": take the storage's vault id over, or not. */
+export type SameVaultAnswer = "connect" | "decline";
 
 export default class KeyholePlugin extends Plugin {
 	settings: KeyholeSettings = { ...DEFAULT_SETTINGS };
@@ -59,7 +69,8 @@ export default class KeyholePlugin extends Plugin {
 	private shownTimer = 0;
 	/** Takes back marks for deletion of files this device shows (see marks.ts). */
 	readonly keeper = new MarkKeeper(
-		() => this.getBackend(),
+		// Not held back by the vault check: taking a mark back only ever keeps a file this device shows.
+		() => this.rawBackend(),
 		() => this.settings.keyPrefix,
 		() => Date.now(),
 		{
@@ -75,6 +86,9 @@ export default class KeyholePlugin extends Plugin {
 	);
 	/** Runs the keeper's sweeps, and retries soon when the storage cannot be reached yet. */
 	private readonly sweeps = new SweepRunner((fresh) => this.keeper.sweep(fresh));
+	/** The backend as built from the settings. */
+	private raw: StorageBackend | null = null;
+	/** The same, with writes held back until the vault check allows them (see checkLocation). */
 	private backend: StorageBackend | null = null;
 	private cache!: FileCache;
 	private resolver!: Resolver;
@@ -231,12 +245,12 @@ export default class KeyholePlugin extends Plugin {
 			hint.update();
 			this.registerEvent(this.app.workspace.on("window-open", (_win, win) => this.watchWindow(win)));
 			this.reapplyToolbar();
-			if (!this.offerSetup()) {
-				if (Platform.isMobile) this.offerMobileToolbar();
-				this.warnNoPrefix();
-			}
-			// Records the vault's key in the storage where it is missing, and says so if the storage names another one.
-			void this.verifyStorageKey();
+			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
+			// Records the vault's id in the storage where it is missing (or asks if another vault's is there),
+			// then its key, and says so if the storage names another key.
+			void this.verifyLocation().then((ok) => {
+				if (ok) void this.verifyStorageKey();
+			});
 			// Files shown offline last time: take their marks back now (one listing, reused when showing).
 			void this.sweeps.run(false);
 			// And again whenever the device is back online or back in the foreground (a file shown
@@ -395,8 +409,10 @@ export default class KeyholePlugin extends Plugin {
 
 	/** Called by the settings tab after every change. */
 	onSettingsChanged(): void {
+		this.raw = null;
 		this.backend = null;
 		this.storageKeyCheck = null;
+		this.location = null;
 		this.keeper.forget();
 		this.resolver.reset();
 		this.renderer.setAlias(this.settings.alias);
@@ -411,9 +427,16 @@ export default class KeyholePlugin extends Plugin {
 		doc.body.setCssProps({ "--keyhole-edit-max-height": `${percent}vh` });
 	}
 
+	/** The storage, for everything that uploads, marks or deletes: writes wait for the vault check. */
 	getBackend(): StorageBackend {
-		this.backend ??= this.createBackend();
+		this.backend ??= guardWrites(this.rawBackend(), () => this.ensureLocation());
 		return this.backend;
+	}
+
+	/** The storage without the vault check: for reading, the check itself, and taking marks back. */
+	rawBackend(): StorageBackend {
+		this.raw ??= this.createBackend();
+		return this.raw;
 	}
 
 	/** Builds a backend from the settings and this device's keychain. */
@@ -505,6 +528,153 @@ export default class KeyholePlugin extends Plugin {
 		if (this.app.loadLocalStorage(DEVICE_USED_KEY) !== "1") this.app.saveLocalStorage(DEVICE_USED_KEY, "1");
 	}
 
+	/** This vault's id, or one this device used before for it (see keychain.ts). */
+	private isOurVaultId(id: string): boolean {
+		return id === this.settings.vaultId || this.previousVaultIds.includes(id);
+	}
+
+	/** The vault check of this session (forgotten when the settings change, see checkLocation). */
+	private location: Promise<LocationState | "unknown" | "again"> | null = null;
+	/** Places this device was told this session belong to another vault: not asked again until a test. */
+	private readonly declined = new Set<string>();
+
+	/**
+	 * Asks whether a place in the storage that names another vault is this vault, set up on another
+	 * device. Opens a dialog; replaced in tests.
+	 */
+	askSameVault: (where: "folder" | "root", blocked: Exclude<LocationState, "ok">) => Promise<SameVaultAnswer> = (where, blocked) =>
+		new Promise((resolve) => new SameVaultModal(this.app, where, blocked, resolve).open());
+
+	/**
+	 * May this vault write where its settings point? Reads the vault file there (and at the top of
+	 * the bucket for a vault in a folder), writes this vault's id where none is named yet, and asks
+	 * the user if another vault's id is there (see vault-identity.ts). "ok" also when the storage
+	 * cannot be asked or read (fail open, nothing is written then). Once per session; `fresh` asks
+	 * again about a place declined before (a connection test).
+	 */
+	async checkLocation(fresh = false): Promise<LocationState> {
+		if (fresh) {
+			this.location = null;
+			this.declined.clear();
+		}
+		// Each round needs a "Connect": after it, the id the storage named is this vault's.
+		for (let round = 0; round < 5; round++) {
+			this.location ??= this.runLocationCheck();
+			const run = this.location;
+			const state = await run.catch(() => "unknown" as const);
+			if (state === "unknown" || state === "again") {
+				if (this.location === run) this.location = null;
+				if (state === "unknown") return "ok";
+				continue;
+			}
+			return state;
+		}
+		return "ok";
+	}
+
+	private async runLocationCheck(): Promise<LocationState | "unknown" | "again"> {
+		const backend = this.rawBackend();
+		const prefix = normalizePrefix(this.settings.keyPrefix);
+		const isOurs = (id: string) => this.isOurVaultId(id);
+		const judged = await judgeLocation(backend, prefix, isOurs);
+		if (judged.verdict === "unknown") return "unknown";
+		if (judged.verdict === "ours") {
+			// Best effort: the next session tries again.
+			if (judged.claim) await claimLocation(backend, prefix, this.settings.vaultId, this.settings.e2eFingerprint, isOurs).catch(() => undefined);
+			return "ok";
+		}
+		// A vault in a folder of its own can move to another folder; a bucket whose top level belongs
+		// to another vault takes no second vault at all.
+		const blocked = judged.where === "folder" && prefix ? "folder" : "bucket";
+		const place = `${backend.fingerprint}|${prefix}|${judged.where}|${judged.vaultId}`;
+		if (this.declined.has(place)) return blocked;
+		const answer = await this.askSameVault(judged.where === "root" && prefix ? "root" : "folder", blocked);
+		if (answer === "connect") {
+			await this.adoptVaultId(judged.vaultId);
+			return "again";
+		}
+		this.declined.add(place);
+		return blocked;
+	}
+
+	/**
+	 * "Connect": the storage names this vault under another id (its settings did not sync to this
+	 * device). The id is taken over into the settings; the earlier one joins this device's earlier
+	 * ids, so its keychain entries are carried over (keychain.ts) and it still counts as this vault's.
+	 */
+	private async adoptVaultId(id: string): Promise<void> {
+		if (this.settings.vaultId === id) return;
+		this.settings.vaultId = id;
+		await this.saveData(this.settings);
+		this.rememberVaultId();
+		await this.refreshKeyState();
+		this.onSettingsChanged();
+	}
+
+	/** What to tell when the place is held back. */
+	locationMessage(state: Exclude<LocationState, "ok">): string {
+		return t(state === "folder" ? "vault.blocked.folder" : "vault.blocked.bucket");
+	}
+
+	/** Before a write (see getBackend): rejects with the reason if this vault may not write there. */
+	private async ensureLocation(): Promise<void> {
+		const state = await this.checkLocation();
+		if (state !== "ok") throw new StorageError(this.locationMessage(state));
+	}
+
+	/** On start: so a conflict is asked about before anything is uploaded. False if held back. */
+	private async verifyLocation(): Promise<boolean> {
+		if (!this.secretUsable()) return true;
+		const state = await this.checkLocation();
+		if (state === "ok") return true;
+		new Notice(`Keyhole: ${this.locationMessage(state)}`, 20000);
+		return false;
+	}
+
+	/**
+	 * Top-level folders of the bucket that hold another vault's file (see otherVaultFolders), for
+	 * refusing the top level as this vault's place. Null if that could not be checked.
+	 */
+	async otherVaultFolders(): Promise<string[] | null> {
+		try {
+			return await otherVaultFolders(this.rawBackend(), (id) => this.isOurVaultId(id), this.settings.e2eFingerprint);
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Why this vault cannot take the top level of the bucket as a new place, or null: other vaults
+	 * keep files in folders of it. Not asked if a vault lives at the top level already (its file
+	 * names one): then the vault check decides (this vault, or ask).
+	 */
+	async rootRefusal(): Promise<string | null> {
+		let root: VaultFileRead;
+		try {
+			root = await readVaultFile(this.rawBackend(), "");
+		} catch {
+			return null;
+		}
+		if (root.state === "found" && root.file.vaultId) return null;
+		const folders = await this.otherVaultFolders();
+		return folders?.length ? t("prefix.rootTaken", { folders: folders.join(", ") }) : null;
+	}
+
+	/**
+	 * After a connection test (settings and set-up guide): why this vault cannot use the place its
+	 * settings point to, or null. The top level is refused as a new place while other vaults keep
+	 * files in folders of the bucket (checked before anything is written there). Then the vault
+	 * check runs afresh (it may ask, and writes this vault's id where none is named yet).
+	 */
+	async locationProblem(): Promise<string | null> {
+		if (!normalizePrefix(this.settings.keyPrefix)) {
+			const refusal = await this.rootRefusal();
+			if (refusal) return refusal;
+		}
+		const state = await this.checkLocation(true);
+		return state === "ok" ? null : this.locationMessage(state);
+	}
+
 	/**
 	 * The encryption key in this device's keychain, or null if there is none. This
 	 * vault's own entry first; otherwise the entry of an older version, which may hold
@@ -559,6 +729,8 @@ export default class KeyholePlugin extends Plugin {
 		const key = this.vaultKey();
 		if (!key) throw new StorageError(t("e2e.noKey"));
 		if ((await keyFingerprint(key)) !== this.settings.e2eFingerprint) throw new StorageError(t("e2e.keyMismatch"));
+		// Another vault's place: its file names its key, not this vault's. Say why nothing is uploaded.
+		await this.ensureLocation();
 		// The settings may come from a device that created a key of its own: the storage has the last word.
 		// If it cannot be asked (offline), the check above stands; the upload needs the storage anyway.
 		const verdict = await this.checkStorageKey(key).catch(() => "ok" as const);
@@ -584,7 +756,7 @@ export default class KeyholePlugin extends Plugin {
 			if (judged.verdict === "other") return "other";
 			if (judged.verdict === "free" || !judged.recorded) {
 				// Best effort: the next session tries again.
-				await writeVaultFile(backend, prefix, await keyFingerprint(key)).catch(() => undefined);
+				await this.recordFingerprint(backend, prefix, await keyFingerprint(key)).catch(() => undefined);
 			}
 			return "ok";
 		})();
@@ -593,6 +765,16 @@ export default class KeyholePlugin extends Plugin {
 			if (this.storageKeyCheck === check) this.storageKeyCheck = null;
 		});
 		return check;
+	}
+
+	/**
+	 * Adds the key's fingerprint to the vault file, next to the vault's id (the file is created with
+	 * both where there is none). Rejects if it could not be written, also if the file names another
+	 * key or vault meanwhile, or cannot be read.
+	 */
+	private async recordFingerprint(backend: StorageBackend, prefix: string, fingerprint: string): Promise<void> {
+		const result = await updateVaultFile(backend, prefix, { vaultId: this.settings.vaultId, e2eFingerprint: fingerprint }, (id) => this.isOurVaultId(id));
+		if (result === "conflict" || result === "unknown") throw new Error(`Vault file not updated (${result})`);
 	}
 
 	/** On start: the same check as before an upload, so a conflict shows before anything is uploaded. */
@@ -619,7 +801,9 @@ export default class KeyholePlugin extends Plugin {
 	 * is taken over into the settings, so they ask for the existing key. "unchecked" if the storage
 	 * could not be asked: no key is created blindly either.
 	 */
-	async storageAllowsNewKey(): Promise<"free" | "taken" | "unchecked"> {
+	async storageAllowsNewKey(): Promise<"free" | "taken" | "unchecked" | "other-vault"> {
+		// Another vault's file names that vault's key: never take it over into these settings.
+		if ((await this.checkLocation()) !== "ok") return "other-vault";
 		const judged = await this.judgeStorageKey(null);
 		if (judged.verdict === "free") return "free";
 		if (judged.verdict === "unknown") return "unchecked";
@@ -652,6 +836,7 @@ export default class KeyholePlugin extends Plugin {
 	 * Either way nothing is kept on the device.
 	 */
 	async setUpEncryption(key: Uint8Array<ArrayBuffer>): Promise<KeySetupResult> {
+		if ((await this.checkLocation()) !== "ok") return "other-vault";
 		const judged = await this.judgeStorageKey(key);
 		if (judged.verdict === "unknown") return "unchecked";
 		if (judged.verdict === "other") {
@@ -660,7 +845,7 @@ export default class KeyholePlugin extends Plugin {
 		}
 		if (judged.verdict === "free" || !judged.recorded) {
 			try {
-				await writeVaultFile(this.getBackend(), normalizePrefix(this.settings.keyPrefix), await keyFingerprint(key));
+				await this.recordFingerprint(this.getBackend(), normalizePrefix(this.settings.keyPrefix), await keyFingerprint(key));
 			} catch {
 				return "unchecked";
 			}
@@ -880,23 +1065,48 @@ export default class KeyholePlugin extends Plugin {
 		void this.saveData(this.settings);
 	}
 
-	/**
-	 * Once per device: a vault set up before the folder in storage was required may have none.
-	 * Nothing is changed on its own: a new folder only applies to new uploads.
-	 */
-	private warnNoPrefix(): void {
-		if (!this.storageConfigured() || !lacksPrefix(this.settings.keyPrefix)) return;
-		if (this.app.loadLocalStorage(PREFIX_WARNED_KEY) === "1") return;
-		this.app.saveLocalStorage(PREFIX_WARNED_KEY, "1");
-		new Notice(t("notice.noPrefix"), 20000);
-	}
-
 	/** Rendering errors can come in bursts (one per embed); show at most one notice every few seconds. */
 	private reportError(message: string): void {
 		const now = Date.now();
 		if (now - this.lastErrorNotice < 5000) return;
 		this.lastErrorNotice = now;
 		new Notice(t("notice.error", { message }));
+	}
+}
+
+/**
+ * The place in the storage names another vault: is it this vault, set up on a device whose plugin
+ * settings did not sync here? Not an error, a question. Closing it counts as "no" for this session.
+ */
+class SameVaultModal extends Modal {
+	private answered = false;
+
+	constructor(
+		app: App,
+		private readonly where: "folder" | "root",
+		private readonly blocked: Exclude<LocationState, "ok">,
+		private readonly onAnswer: (answer: SameVaultAnswer) => void,
+	) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.setTitle(t("vault.ask.title"));
+		this.contentEl.createEl("p", { text: t(this.where === "root" ? "vault.ask.root" : "vault.ask.folder") });
+		this.contentEl.createEl("p", { cls: "setting-item-description", text: t("vault.ask.detail") });
+		const answer = (value: SameVaultAnswer) => () => {
+			this.answered = true;
+			this.onAnswer(value);
+			this.close();
+		};
+		new Setting(this.contentEl)
+			.addButton((b) => b.setButtonText(t(this.blocked === "folder" ? "vault.ask.otherFolder" : "vault.ask.notThis")).onClick(answer("decline")))
+			.addButton((b) => b.setButtonText(t("vault.ask.connect")).setCta().onClick(answer("connect")));
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+		if (!this.answered) this.onAnswer("decline");
 	}
 }
 

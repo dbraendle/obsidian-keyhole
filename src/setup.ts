@@ -9,7 +9,7 @@ import { messageOf } from "./render";
 import { fieldValue, HTTP_SECRET_ID, looksLikeVaultKey, S3_SECRET_ID } from "./secrets";
 import { keyEntryMessage, turnOnEncryption } from "./settings-tab";
 import { normalizePrefix } from "./link";
-import { lacksPrefix, prefixProblem, suggestedPrefix } from "./prefix";
+import { prefixProblem, suggestedPrefix } from "./prefix";
 import type { StorageType } from "./settings";
 import type { ToolbarMode } from "./toolbar";
 
@@ -31,9 +31,7 @@ export class SetupModal extends Modal {
 	private secretInput: HTMLInputElement | null = null;
 	private tested = false;
 	private status: { ok: boolean; text: string } | null = null;
-	/** The storage was set up before without a folder in storage: it is warned about, not required (see prefix.ts). */
-	private readonly legacyNoPrefix: boolean;
-	/** The folder field holds something usable (or nothing, for a vault without a folder from before). */
+	/** The folder field holds something usable (empty is fine: the top level). */
 	private prefixOk = true;
 	/** The "Next" button of the page shown, enabled live while the folder is typed. */
 	private nextButton: ButtonComponent | null = null;
@@ -51,7 +49,6 @@ export class SetupModal extends Modal {
 				? ["device", ...(toolbar && plugin.mobileToolbarMode() === "off" ? (["toolbar"] as const) : []), "done"]
 				: ["storage", "uploads", "encryption", ...(toolbar ? (["toolbar"] as const) : []), "existing", "done"];
 		this.tested = plugin.secretUsable();
-		this.legacyNoPrefix = plugin.storageConfigured() && lacksPrefix(plugin.settings.keyPrefix);
 	}
 
 	onOpen(): void {
@@ -175,8 +172,10 @@ export class SetupModal extends Modal {
 		try {
 			await this.plugin.createBackend().test();
 			this.plugin.markDeviceUsed();
-			this.tested = true;
-			this.status = { ok: true, text: t("setup.test.ok") };
+			// The connection works; may this vault use the place its settings point to? (May ask.)
+			const problem = await this.plugin.locationProblem();
+			this.tested = problem === null;
+			this.status = { ok: this.tested, text: problem ?? t("setup.test.ok") };
 		} catch (err) {
 			this.tested = false;
 			this.status = { ok: false, text: messageOf(err) };
@@ -229,43 +228,38 @@ export class SetupModal extends Modal {
 	}
 
 	/**
-	 * The folder in storage. Required for a new vault, with the vault's name filled in as a
-	 * suggestion to keep or change. A vault set up before without one is warned, never changed
-	 * unless a folder is typed: a new folder only applies to new uploads.
+	 * The folder in storage, asked for, never filled in: empty is the top level of the storage (a
+	 * bucket or account for this vault only). The vault's name is offered as a suggestion (the
+	 * placeholder, and a link that fills it in). A changed folder is checked again by the test.
 	 */
 	private prefixField(): void {
 		const { settings } = this.plugin;
 		const suggestion = suggestedPrefix(this.app.vault.getName());
-		if (!this.legacyNoPrefix && lacksPrefix(settings.keyPrefix)) settings.keyPrefix = suggestion;
-		const setting = new Setting(this.contentEl).setName(t("settings.prefix"));
-		if (this.legacyNoPrefix) {
-			setting.setDesc(t("settings.prefix.missing"));
-			setting.descEl.addClass("keyhole-warning");
-		} else {
-			setting.setDesc(t("setup.prefix.desc"));
-		}
+		const setting = new Setting(this.contentEl).setName(t("settings.prefix")).setDesc(t("setup.prefix.desc"));
 		const hint = createEl("p", { cls: "keyhole-field-hint" });
-		const check = (value: string): "empty" | "invalid" | null => {
-			const problem = prefixProblem(value);
-			this.prefixOk = problem === null || (problem === "empty" && this.legacyNoPrefix);
-			hint.setText(this.prefixOk ? "" : t(problem === "empty" ? "prefix.empty" : "prefix.invalid"));
-			return problem;
+		const changed = (value: string) => {
+			this.prefixOk = prefixProblem(value) === null;
+			hint.setText(this.prefixOk ? "" : t("prefix.invalid"));
+			if (this.prefixOk && normalizePrefix(value) !== settings.keyPrefix) {
+				settings.keyPrefix = normalizePrefix(value);
+				// The place changed: the test checks again whether this vault may use it.
+				this.tested = false;
+				void this.plugin.saveSettings();
+			}
+			this.nextButton?.setDisabled(!(this.tested && this.prefixOk));
 		};
-		setting.addText((input) =>
-			input
-				.setPlaceholder(suggestion)
-				.setValue(settings.keyPrefix)
-				.onChange((value) => {
-					const problem = check(value);
-					if (problem === null) settings.keyPrefix = normalizePrefix(value);
-					// Typed and taken back: a vault without a folder from before stays without one.
-					else if (problem === "empty" && this.legacyNoPrefix) settings.keyPrefix = "";
-					if (this.prefixOk) void this.plugin.saveSettings();
-					this.nextButton?.setDisabled(!(this.tested && this.prefixOk));
-				}),
-		);
+		setting.addText((input) => {
+			input.setPlaceholder(suggestion).setValue(settings.keyPrefix).onChange(changed);
+			const use = setting.descEl.createDiv().createEl("a", { cls: "keyhole-prefix-suggestion", text: t("setup.prefix.suggest", { folder: suggestion }) });
+			use.addEventListener("click", (evt) => {
+				evt.preventDefault();
+				input.setValue(suggestion);
+				changed(suggestion);
+			});
+		});
 		this.contentEl.appendChild(hint);
-		check(settings.keyPrefix);
+		this.prefixOk = prefixProblem(settings.keyPrefix) === null;
+		hint.setText(this.prefixOk ? "" : t("prefix.invalid"));
 	}
 
 	/** The vault is set up elsewhere: this device only needs what never syncs. */

@@ -44,6 +44,15 @@ export class MemoryBackend implements StorageBackend {
 			.filter(([key]) => key.startsWith(prefix))
 			.map(([key, o]) => ({ key, size: o.data.byteLength, lastModified: o.lastModified }));
 	}
+	async listFolders(prefix: string): Promise<string[]> {
+		this.check("list", `${prefix}*/`);
+		const folders = new Set<string>();
+		for (const key of this.objects.keys()) {
+			const slash = key.indexOf("/", prefix.length);
+			if (key.startsWith(prefix) && slash > prefix.length) folders.add(key.slice(0, slash + 1));
+		}
+		return [...folders];
+	}
 	async delete(key: string): Promise<void> {
 		this.check("delete", key);
 		this.objects.delete(key);

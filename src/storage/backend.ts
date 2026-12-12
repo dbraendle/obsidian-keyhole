@@ -21,6 +21,12 @@ export interface StorageBackend {
 	test(): Promise<void>;
 	/** All stored objects whose key starts with prefix. */
 	list(prefix: string): Promise<StoredObject[]>;
+	/**
+	 * The folders directly below `prefix` (each ending in "/"), from a single request: a cheap
+	 * look at the top level of a bucket, not a full listing. It may be incomplete (S3 answers at
+	 * most 1000). Only backends that can do this have it.
+	 */
+	listFolders?(prefix: string): Promise<string[]>;
 	delete(key: string): Promise<void>;
 	/** The storage's clock (from a response's Date header), or null if it does not tell. */
 	serverTime?(): Promise<number | null>;

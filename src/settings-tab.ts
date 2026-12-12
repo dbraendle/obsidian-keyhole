@@ -5,7 +5,7 @@ import { normalizePrefix } from "./link";
 import { MIN_MARK_DAYS } from "./marks";
 import type KeyholePlugin from "./main";
 import type { KeySetupResult } from "./main";
-import { lacksPrefix, prefixProblem, suggestedPrefix } from "./prefix";
+import { prefixProblem, suggestedPrefix } from "./prefix";
 import type { ToolbarMode } from "./toolbar";
 import { fieldValue, HTTP_SECRET_ID, looksLikeVaultKey, S3_SECRET_ID, type StorageSecretId } from "./secrets";
 
@@ -358,34 +358,38 @@ export class KeyholeSettingTab extends PluginSettingTab {
 	}
 
 	/**
-	 * The folder in storage is required: an empty or unusable value is never saved (the previous one
-	 * stays). A vault without one (set up before it was required) is warned here, not changed.
+	 * The folder in storage, optional (empty: the top level). An unusable value is never saved (the
+	 * previous one stays). Emptying it is refused while other vaults keep files in folders of the
+	 * same bucket (one folder listing when leaving the field, see otherVaultFolders).
 	 */
 	private renderPrefix(setting: Setting): void {
 		const settings = this.plugin.settings;
-		const describe = () =>
-			setting.setDesc(
-				createFragment((f) => {
-					f.appendText(t("settings.prefix.desc"));
-					if (!lacksPrefix(settings.keyPrefix)) return;
-					f.createEl("br");
-					f.createSpan({ cls: "keyhole-warning", text: t("settings.prefix.missing") });
-				}),
-			);
-		describe();
+		setting.setDesc(t("settings.prefix.desc"));
 		setting.addText((text) => {
 			text.setPlaceholder(suggestedPrefix(this.app.vault.getName())).setValue(settings.keyPrefix);
 			text.onChange((value) => {
-				// Saved as typed once usable; an empty or unusable value is refused when leaving the field.
-				if (prefixProblem(value) || normalizePrefix(value) === settings.keyPrefix) return;
-				void this.setControlValue("keyPrefix", normalizePrefix(value)).then(describe);
+				// A folder is saved as typed once usable; an empty or unusable value is decided when leaving the field.
+				const prefix = normalizePrefix(value);
+				if (prefixProblem(value) || !prefix || prefix === settings.keyPrefix) return;
+				void this.setControlValue("keyPrefix", prefix);
 			});
 			text.inputEl.addEventListener("blur", () => {
 				const value = text.getValue();
-				const problem = prefixProblem(value);
-				if (!problem || value.trim() === settings.keyPrefix.trim()) return;
-				new Notice(t("notice.prefixRejected", { reason: t(problem === "empty" ? "prefix.empty" : "prefix.invalid") }), 10000);
-				text.setValue(settings.keyPrefix);
+				if (prefixProblem(value)) {
+					if (value.trim() === settings.keyPrefix.trim()) return;
+					new Notice(t("notice.prefixRejected", { reason: t("prefix.invalid") }), 10000);
+					text.setValue(settings.keyPrefix);
+					return;
+				}
+				if (normalizePrefix(value) || !settings.keyPrefix) return;
+				void this.plugin.rootRefusal().then(async (reason) => {
+					if (reason) {
+						new Notice(t("notice.prefixRejected", { reason }), 15000);
+						text.setValue(settings.keyPrefix);
+						return;
+					}
+					await this.setControlValue("keyPrefix", "");
+				});
 			});
 		});
 	}
@@ -480,7 +484,9 @@ export class KeyholeSettingTab extends PluginSettingTab {
 			const backend = this.plugin.createBackend();
 			await backend.test();
 			this.plugin.markDeviceUsed();
-			notice.setMessage(t("notice.testOk"));
+			// The connection works; may this vault use the place its settings point to?
+			const problem = await this.plugin.locationProblem();
+			notice.setMessage(problem ? `Keyhole: ${problem}` : t("notice.testOk"));
 		} catch (err) {
 			notice.setMessage(t("notice.testFailed", { message: err instanceof Error ? err.message : t("error.unknown") }));
 		} finally {
@@ -500,7 +506,16 @@ export function keyEntryMessage(result: KeySetupResult | "invalid"): TextKey {
 			return "notice.e2eKeyOther";
 		case "unchecked":
 			return "notice.e2eUnchecked";
+		case "other-vault":
+			return "notice.e2eOtherVault";
 	}
+}
+
+/** What to tell after trying to make a key the vault's key (new or adopted). */
+function setupMessage(result: KeySetupResult | "taken", ok: TextKey): TextKey {
+	if (result === "ok") return ok;
+	if (result === "other-key" || result === "taken") return "notice.e2eTaken";
+	return result === "other-vault" ? "notice.e2eOtherVault" : "notice.e2eUnchecked";
 }
 
 /**
@@ -514,19 +529,19 @@ export async function turnOnEncryption(app: App, plugin: KeyholePlugin, done: ()
 	const existing = plugin.vaultKey();
 	if (existing) {
 		const result = await plugin.setUpEncryption(existing);
-		new Notice(t(result === "ok" ? "notice.e2eAdopted" : result === "other-key" ? "notice.e2eTaken" : "notice.e2eUnchecked"), 15000);
+		new Notice(t(setupMessage(result, "notice.e2eAdopted")), 15000);
 		done();
 		return;
 	}
 	const state = await plugin.storageAllowsNewKey();
 	if (state !== "free") {
-		new Notice(t(state === "taken" ? "notice.e2eTaken" : "notice.e2eUnchecked"), 15000);
+		new Notice(t(setupMessage(state, "notice.e2eOn")), 15000);
 		done();
 		return;
 	}
 	new EncryptionSetupModal(app, async (key) => {
 		const result = await plugin.setUpEncryption(key);
-		new Notice(t(result === "ok" ? "notice.e2eOn" : result === "other-key" ? "notice.e2eTaken" : "notice.e2eUnchecked"), result === "ok" ? 4000 : 15000);
+		new Notice(t(setupMessage(result, "notice.e2eOn")), result === "ok" ? 4000 : 15000);
 		done();
 	}).open();
 }

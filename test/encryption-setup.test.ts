@@ -37,7 +37,7 @@ function device(backend: MemoryBackend, settings: Partial<KeyholeSettings> = {})
 
 async function storedFingerprint(backend: MemoryBackend): Promise<string | null> {
 	const read = await readVaultFile(backend, PREFIX);
-	return read.state === "found" ? read.fingerprint : null;
+	return read.state === "found" ? (read.file.e2eFingerprint ?? null) : null;
 }
 
 describe("setting up encryption", () => {
@@ -131,7 +131,7 @@ describe("encrypted uploads", () => {
 
 	it("refuses a device key the storage does not name", async () => {
 		const backend = new MemoryBackend();
-		await writeVaultFile(backend, PREFIX, await keyFingerprint(generateVaultKey()));
+		await writeVaultFile(backend, PREFIX, { e2eFingerprint: await keyFingerprint(generateVaultKey()) });
 		// Created on a device whose settings never had the vault's fingerprint.
 		const { keyForUploads } = await encryptedDevice(backend, generateVaultKey());
 		await expect(keyForUploads()).rejects.toThrow(t("e2e.storageOtherKey"));
@@ -140,7 +140,7 @@ describe("encrypted uploads", () => {
 	it("uses the key the storage names, asking once per session", async () => {
 		const backend = new MemoryBackend();
 		const key = generateVaultKey();
-		await writeVaultFile(backend, PREFIX, await keyFingerprint(key));
+		await writeVaultFile(backend, PREFIX, { e2eFingerprint: await keyFingerprint(key) });
 		const { plugin, keyForUploads } = await encryptedDevice(backend, key);
 		let reads = 0;
 		const get = backend.get.bind(backend);

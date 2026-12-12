@@ -124,6 +124,37 @@ export class HttpBackend implements StorageBackend {
 		return out;
 	}
 
+	/**
+	 * The folders directly below `prefix`: one PROPFIND (Depth 1) on WebDAV; on the Keyhole server,
+	 * whose listing has no folders, taken from one listing request.
+	 */
+	async listFolders(prefix: string): Promise<string[]> {
+		const folders = new Set<string>();
+		if (this.config.keyholeServer) {
+			for (const { key } of await this.list(prefix)) {
+				const slash = key.indexOf("/", prefix.length);
+				if (slash > prefix.length) folders.add(key.slice(0, slash + 1));
+			}
+			return [...folders];
+		}
+		const basePath = decodeURIComponent(new URL(this.base).pathname);
+		const res = await http(
+			{
+				url: this.base + encodeKeyPath(prefix),
+				method: "PROPFIND",
+				headers: { Authorization: this.authHeader, Depth: "1", "Content-Type": "application/xml" },
+				body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+			},
+			t("storage.listFailed"),
+		);
+		for (const entry of parseDavList(res.text)) {
+			if (!entry.collection || !entry.path.startsWith(basePath)) continue;
+			const key = entry.path.slice(basePath.length).replace(/\/$/, "");
+			if (key && `${key}/` !== prefix && `${key}/`.startsWith(prefix)) folders.add(`${key}/`);
+		}
+		return [...folders];
+	}
+
 	/** One PROPFIND (Depth 1): files under `prefix` go to `out`, subfolders that may hold some to `queue`. */
 	private async listFolder(folder: string, prefix: string, basePath: string, queue: string[], out: StoredObject[]): Promise<void> {
 		const res = await http(

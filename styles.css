@@ -311,6 +311,11 @@ body.keyhole-modal-open .workspace .keyhole-pdf-pages {
 	color: var(--text-error);
 }
 
+/* "Use “my-vault/”" under the folder field of the set-up guide. */
+.keyhole-prefix-suggestion {
+	cursor: pointer;
+}
+
 .keyhole-overview-modal {
 	width: min(760px, 96vw);
 }
