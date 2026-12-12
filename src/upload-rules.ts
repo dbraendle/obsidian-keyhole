@@ -75,3 +75,41 @@ export function htmlHasText(html: string): boolean {
 export function clipboardIsRichText(data: DataTransfer): boolean {
 	return data.types.includes("text/html") && htmlHasText(data.getData("text/html"));
 }
+
+/**
+ * What Keyhole's own file picker asks for on iOS. Without original video formats in the list,
+ * iOS (WebKit) converts a video picked from the photo library on every pick: it takes time, lowers
+ * quality, and the same video arrives with other bytes each time, so it cannot be recognized as
+ * one file. Naming the formats makes iOS hand over the original. Pictures, audio and common
+ * documents stay pickable. Other platforms ask for anything (no conversion happens there).
+ */
+export const IOS_PICKER_ACCEPT = [
+	"image/*",
+	"video/quicktime",
+	"video/mp4",
+	"video/hevc",
+	"video/x-m4v",
+	".mov",
+	".mp4",
+	".m4v",
+	".hevc",
+	"audio/*",
+	".pdf",
+	".txt",
+	".md",
+	".csv",
+	".json",
+	".rtf",
+	".html",
+	".zip",
+	".epub",
+	".doc",
+	".docx",
+	".xls",
+	".xlsx",
+	".ppt",
+	".pptx",
+	".pages",
+	".numbers",
+	".key",
+].join(",");

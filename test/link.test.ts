@@ -159,3 +159,12 @@ describe("names of encrypted embeds (Obsidian drops the #name of an image URL)",
 		expect(withNameFromAlt({ alias: "main", key: "2026/11/0123456789abcdef-a.jpg" }, "b.png").name).toBeUndefined();
 	});
 });
+
+describe("Keyhole's picker on iOS", () => {
+	it("names the original video formats, so iOS does not convert videos (and keeps pictures, audio and documents)", async () => {
+		const { IOS_PICKER_ACCEPT } = await import("../src/upload-rules");
+		const accept = IOS_PICKER_ACCEPT.split(",");
+		for (const t of ["video/quicktime", "video/mp4", ".mov", ".mp4", "image/*", "audio/*", ".pdf"]) expect(accept).toContain(t);
+		expect(accept).not.toContain("video/*");
+	});
+});

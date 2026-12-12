@@ -1,9 +1,9 @@
-import { Notice, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type TFile } from "obsidian";
+import { Notice, Platform, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type TFile } from "obsidian";
 import { t } from "./i18n";
 import { editingView, type Migrator } from "./migrate";
 import { messageOf } from "./render";
 import type { KeyholeSettings } from "./settings";
-import { clipboardIsRichText, nameFor, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
+import { clipboardIsRichText, IOS_PICKER_ACCEPT, nameFor, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
 
 export interface AttachContext {
 	app: App;
@@ -70,6 +70,8 @@ export class Attacher {
 			cls: "keyhole-file-input",
 			attr: { type: "file", multiple: "" },
 		});
+		// On iOS, name the original formats, or videos from the photo library arrive converted.
+		if (Platform.isIosApp) input.setAttribute("accept", IOS_PICKER_ACCEPT);
 		const cleanup = () => input.remove();
 		input.addEventListener("cancel", cleanup);
 		input.addEventListener("change", () => {

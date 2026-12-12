@@ -28,7 +28,7 @@ export class MarkdownView {}
 export class TFile {
 	constructor(public path = "", public extension = "md") {}
 }
-export const Platform = { isMobile: false, isDesktop: true };
+export const Platform = { isMobile: false, isDesktop: true, isIosApp: false };
 export function setIcon(): void {}
 export function getLanguage(): string {
 	return "en";
