@@ -176,6 +176,11 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						render: (setting) => this.renderToolbar(setting),
 					},
 					{
+						name: t("settings.iosOriginalVideos"),
+						desc: t("settings.iosOriginalVideos.desc"),
+						control: { type: "toggle", key: "iosOriginalVideos" },
+					},
+					{
 						name: t("settings.maxUpload"),
 						desc: t("settings.maxUpload.desc"),
 						control: { type: "number", key: "maxUploadMB", min: 1, max: 2048 },

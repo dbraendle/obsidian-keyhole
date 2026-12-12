@@ -77,11 +77,11 @@ export function clipboardIsRichText(data: DataTransfer): boolean {
 }
 
 /**
- * What Keyhole's own file picker asks for on iOS. Without original video formats in the list,
- * iOS (WebKit) converts a video picked from the photo library on every pick: it takes time, lowers
- * quality, and the same video arrives with other bytes each time, so it cannot be recognized as
- * one file. Naming the formats makes iOS hand over the original. Pictures, audio and common
- * documents stay pickable. Other platforms ask for anything (no conversion happens there).
+ * What Keyhole's own file picker asks for on iOS when "original videos" is on. Without original
+ * video formats in the list, iOS (WebKit) converts a video picked from the photo library on every
+ * pick: smaller, but other bytes each time, so the same video cannot be recognized as one file.
+ * Naming the formats makes iOS hand over the original (full size). Pictures, audio and common
+ * documents stay pickable; other file types are greyed out while the list is used.
  */
 export const IOS_PICKER_ACCEPT = [
 	"image/*",

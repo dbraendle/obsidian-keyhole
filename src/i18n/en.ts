@@ -221,6 +221,8 @@ export const en = {
 	"settings.toolbar.replace": "Instead of the paper clip",
 	"notice.toolbarReplaced": "Keyhole: the upload button took the place of the paper clip in the mobile toolbar.",
 	"settings.toolbar.unavailable": "This Obsidian version does not let plugins change the mobile toolbar. Add the command “Upload files” yourself under Settings → Toolbar.",
+	"settings.iosOriginalVideos": "Original videos from the iPhone",
+	"settings.iosOriginalVideos.desc": "Only for Keyhole's upload button on iPhone and iPad. Off: iOS makes videos smaller when you pick them (recommended); the same video picked twice is then stored twice, because iOS converts it slightly differently each time. On: the original in full quality, often several times larger (4K), and the same video is recognized again (with \"Store each file only once\"). While on, Keyhole's picker offers pictures, videos, audio and common documents only.",
 	"settings.maxUpload": "Maximum upload size (MB)",
 	"settings.maxUpload.desc": "Larger files are left to Obsidian.",
 	"settings.trashMoved": "Remove local copies after moving",

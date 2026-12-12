@@ -70,8 +70,9 @@ export class Attacher {
 			cls: "keyhole-file-input",
 			attr: { type: "file", multiple: "" },
 		});
-		// On iOS, name the original formats, or videos from the photo library arrive converted.
-		if (Platform.isIosApp) input.setAttribute("accept", IOS_PICKER_ACCEPT);
+		// On iOS, naming the original formats makes iOS hand over videos unconverted (see
+		// IOS_PICKER_ACCEPT). Off by default: converted videos are much smaller.
+		if (Platform.isIosApp && this.ctx.settings().iosOriginalVideos) input.setAttribute("accept", IOS_PICKER_ACCEPT);
 		const cleanup = () => input.remove();
 		input.addEventListener("cancel", cleanup);
 		input.addEventListener("change", () => {

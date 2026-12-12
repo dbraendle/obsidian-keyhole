@@ -44,6 +44,8 @@ export interface KeyholeSettings {
 	/** Everything that is not a picture, audio, video or PDF. */
 	uploadOther: boolean;
 	maxUploadMB: number;
+	/** iOS: Keyhole's picker asks for original videos (full size, recognized again) instead of letting iOS convert them (smaller). */
+	iosOriginalVideos: boolean;
 	optimizeImages: boolean;
 	imageMaxEdge: number;
 	imageQuality: number;
@@ -107,6 +109,7 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	uploadPdf: true,
 	uploadOther: true,
 	maxUploadMB: 100,
+	iosOriginalVideos: false,
 	optimizeImages: true,
 	imageMaxEdge: 2560,
 	imageQuality: 85,
