@@ -10,6 +10,10 @@ import type { KeyholeSettings } from "./settings";
 import type { StorageBackend } from "./storage/backend";
 import { prepareImage } from "./image";
 import { contentId, ContentIndex, exists, pointerId, renditionOf, statOf, type Preparation } from "./dedup";
+import { isIsoMedia, mediaDataSha256 } from "./media-id";
+
+/** Names the content id of a video by its media data only (see media-id.ts). */
+const VIDEO_MEDIA_RENDITION = "video-media-data-v1";
 import { unmarkIfMarked } from "./marks";
 import { t } from "./i18n";
 
@@ -81,12 +85,18 @@ export class Uploader {
 		// The pointer is named after the file as it was picked (plus how it was prepared), see
 		// contentId. The key itself stays named after the bytes that go up: one key, one content.
 		const prepared = file !== original;
-		const id = await contentId(
-			prepared ? await hashOf(original, original.size > MULTIPART_THRESHOLD_BYTES) : hash,
-			// The output format too: a device that writes JPEG (iOS) must not link another device's
-			// WebP under a .jpg name, and the other way round.
-			prepared ? `${renditionOf(preparation)};type=${file.type}` : null,
-		);
+		// Videos: phones hand out the same video with new container timestamps each time it is
+		// picked, so the pointer is named after the media data only (see media-id.ts). Only when
+		// deduplication is on: it costs a second pass over the file.
+		const media = settings.dedupUploads && !prepared && isIsoMedia(name, file.type) ? await mediaDataSha256(file).catch(() => null) : null;
+		const id = media
+			? await contentId(media, VIDEO_MEDIA_RENDITION)
+			: await contentId(
+					prepared ? await hashOf(original, original.size > MULTIPART_THRESHOLD_BYTES) : hash,
+					// The output format too: a device that writes JPEG (iOS) must not link another device's
+					// WebP under a .jpg name, and the other way round.
+					prepared ? `${renditionOf(preparation)};type=${file.type}` : null,
+				);
 
 		const pointer = settings.dedupUploads ? await pointerId(id, vaultKey) : null;
 		if (pointer) {

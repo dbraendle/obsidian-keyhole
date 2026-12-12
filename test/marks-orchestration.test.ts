@@ -380,6 +380,35 @@ describe("uploads with credentials that may not delete (no s3:DeleteObject)", ()
 	});
 });
 
+describe("deduplicating videos the phone hands out anew each time", () => {
+	const box = (type: string, payload: string) => {
+		const p = new TextEncoder().encode(payload);
+		const out = new Uint8Array(8 + p.length);
+		new DataView(out.buffer).setUint32(0, out.length);
+		out.set(new TextEncoder().encode(type), 4);
+		out.set(p, 8);
+		return out;
+	};
+	const video = (moov: string) => new File([box("ftyp", "qt  "), box("mdat", "identical frames"), box("moov", moov)], "IMG_1238.MOV", { type: "video/quicktime" });
+
+	it("links the stored video when only the container differs (store each file only once on)", async () => {
+		const env = setup({}, { dedupUploads: true });
+		const up = new Uploader({ settings: () => env.settings, backend: () => env.backend, resolver: env.ctx.resolver, encryptionKey: async () => null });
+		const first = await up.store(video("exported 00:24"), "IMG_1238.MOV", false);
+		const second = await up.store(video("exported 00:26, other"), "IMG_1238.MOV", false);
+		expect(second.ref.key).toBe(first.ref.key);
+		expect([...env.backend.objects.keys()].filter((k) => /\.mov$/i.test(k) && !k.includes("index/"))).toHaveLength(1);
+	});
+
+	it("uploads each copy when deduplication is off", async () => {
+		const env = setup({}, { dedupUploads: false });
+		const up = new Uploader({ settings: () => env.settings, backend: () => env.backend, resolver: env.ctx.resolver, encryptionKey: async () => null });
+		const first = await up.store(video("exported 00:24"), "IMG_1238.MOV", false);
+		const second = await up.store(video("exported 00:26, other"), "IMG_1238.MOV", false);
+		expect(second.ref.key).not.toBe(first.ref.key);
+	});
+});
+
 describe("uploads take marks back", () => {
 	const uploader = (env: ReturnType<typeof setup>) =>
 		new Uploader({
