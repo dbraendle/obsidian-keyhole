@@ -4,7 +4,7 @@ import { danglingPointers, parsePointerKey } from "../src/dedup";
 import { findOrphans } from "../src/files";
 import { isUploadKey } from "../src/link";
 import { markKeyOf, parseMark } from "../src/marks";
-import { encodeVaultFile, judgeKey, parseVaultFile, readVaultFile, VAULT_FILE, vaultFileKey, writeVaultFile } from "../src/vault-key";
+import { encodeVaultFile, judgeKey, parseVaultFile, readVaultFile, updateVaultFile, VAULT_FILE, vaultFileKey, writeVaultFile } from "../src/vault-key";
 import { bytes, MemoryBackend } from "./memory-backend";
 
 async function encryptedObject(backend: MemoryBackend, key: string, vaultKey: Uint8Array<ArrayBuffer>, text = "hello"): Promise<void> {
@@ -17,13 +17,23 @@ describe("vault file", () => {
 		expect(vaultFileKey("")).toBe(VAULT_FILE);
 	});
 
-	it("round-trips the fingerprint and rejects anything else", () => {
-		expect(parseVaultFile(encodeVaultFile("0123456789abcdef"))).toBe("0123456789abcdef");
+	it("round-trips the vault id and the fingerprint, each optional, and rejects anything else", () => {
+		const both = { vaultId: "fedcba9876543210", e2eFingerprint: "0123456789abcdef" };
+		expect(encodeVaultFile(both)).toBe('{"format":"keyhole-vault-v1","vaultId":"fedcba9876543210","e2eFingerprint":"0123456789abcdef"}\n');
+		expect(parseVaultFile(encodeVaultFile(both))).toEqual(both);
+		expect(parseVaultFile(encodeVaultFile({ e2eFingerprint: "0123456789abcdef" }))).toEqual({ e2eFingerprint: "0123456789abcdef" });
+		expect(parseVaultFile(encodeVaultFile({ vaultId: "fedcba9876543210" }))).toEqual({ vaultId: "fedcba9876543210" });
+		// Files written by 0.12.0-beta.10 (fingerprint only) and a file naming nothing yet.
+		expect(parseVaultFile('{"format":"keyhole-vault-v1","e2eFingerprint":"0123456789abcdef"}\n')).toEqual({ e2eFingerprint: "0123456789abcdef" });
+		expect(parseVaultFile('{"format":"keyhole-vault-v1"}')).toEqual({});
+		// Fields this version does not know are ignored.
+		expect(parseVaultFile('{"format":"keyhole-vault-v1","vaultId":"fedcba9876543210","later":1}')).toEqual({ vaultId: "fedcba9876543210" });
 		expect(parseVaultFile("")).toBeNull();
 		expect(parseVaultFile("null")).toBeNull();
 		expect(parseVaultFile('{"format":"keyhole-vault-v2","e2eFingerprint":"0123456789abcdef"}')).toBeNull();
 		expect(parseVaultFile('{"format":"keyhole-vault-v1","e2eFingerprint":"short"}')).toBeNull();
-		expect(parseVaultFile('{"format":"keyhole-vault-v1"}')).toBeNull();
+		expect(parseVaultFile('{"format":"keyhole-vault-v1","vaultId":"../evil"}')).toBeNull();
+		expect(parseVaultFile('{"format":"keyhole-vault-v1","vaultId":7}')).toBeNull();
 	});
 
 	it("is never taken for an upload, a pointer or a mark, also without a prefix", () => {
@@ -54,8 +64,62 @@ describe("vault file", () => {
 		await backend.put("v/keyhole-vault.json", bytes("not json"));
 		expect((await readVaultFile(backend, "v/")).state).toBe("unknown");
 
-		await writeVaultFile(backend, "v/", "0123456789abcdef");
-		expect(await readVaultFile(backend, "v/")).toEqual({ state: "found", fingerprint: "0123456789abcdef" });
+		await writeVaultFile(backend, "v/", { e2eFingerprint: "0123456789abcdef" });
+		expect(await readVaultFile(backend, "v/")).toEqual({ state: "found", file: { e2eFingerprint: "0123456789abcdef" } });
+	});
+});
+
+describe("updating the vault file", () => {
+	const A = "aaaaaaaaaaaaaaaa";
+	const B = "bbbbbbbbbbbbbbbb";
+	const FP = "0123456789abcdef";
+	const OTHER_FP = "fedcba9876543210";
+	const isA = (id: string) => id === A;
+
+	it("creates it where there is none, and adds only what is missing", async () => {
+		const backend = new MemoryBackend();
+		expect(await updateVaultFile(backend, "v/", { vaultId: A }, isA)).toBe("written");
+		expect(await readVaultFile(backend, "v/")).toEqual({ state: "found", file: { vaultId: A } });
+		expect(await updateVaultFile(backend, "v/", { vaultId: A, e2eFingerprint: FP }, isA)).toBe("written");
+		expect(await readVaultFile(backend, "v/")).toEqual({ state: "found", file: { vaultId: A, e2eFingerprint: FP } });
+		expect(await updateVaultFile(backend, "v/", { vaultId: A, e2eFingerprint: FP }, isA)).toBe("unchanged");
+	});
+
+	it("keeps a fingerprint when the vault id is added, and the id when the fingerprint is", async () => {
+		const backend = new MemoryBackend();
+		await writeVaultFile(backend, "v/", { e2eFingerprint: FP });
+		expect(await updateVaultFile(backend, "v/", { vaultId: A }, isA)).toBe("written");
+		expect(await readVaultFile(backend, "v/")).toEqual({ state: "found", file: { vaultId: A, e2eFingerprint: FP } });
+	});
+
+	it("never writes over another key or another vault's id", async () => {
+		const backend = new MemoryBackend();
+		await writeVaultFile(backend, "v/", { vaultId: B, e2eFingerprint: FP });
+		const before = backend.text("v/keyhole-vault.json");
+		expect(await updateVaultFile(backend, "v/", { vaultId: A }, isA)).toBe("conflict");
+		expect(await updateVaultFile(backend, "v/", { e2eFingerprint: OTHER_FP }, isA)).toBe("conflict");
+		expect(await updateVaultFile(backend, "w/", { vaultId: A }, isA, OTHER_FP)).toBe("written");
+		await writeVaultFile(backend, "x/", { e2eFingerprint: FP });
+		expect(await updateVaultFile(backend, "x/", { vaultId: A }, isA, OTHER_FP)).toBe("conflict");
+		expect(backend.text("v/keyhole-vault.json")).toBe(before);
+		expect(backend.text("x/keyhole-vault.json")).toBe(encodeVaultFile({ e2eFingerprint: FP }));
+	});
+
+	it("accepts an earlier id of this vault and keeps it", async () => {
+		const backend = new MemoryBackend();
+		await writeVaultFile(backend, "v/", { vaultId: B });
+		expect(await updateVaultFile(backend, "v/", { vaultId: A, e2eFingerprint: FP }, (id) => id === A || id === B)).toBe("written");
+		expect(await readVaultFile(backend, "v/")).toEqual({ state: "found", file: { vaultId: B, e2eFingerprint: FP } });
+	});
+
+	it("writes nothing over a file it cannot read", async () => {
+		const backend = new MemoryBackend();
+		await backend.put("v/keyhole-vault.json", bytes('{"format":"keyhole-vault-v1","vaultId":"NOT-AN-ID"}'));
+		expect(await updateVaultFile(backend, "v/", { vaultId: A }, isA)).toBe("unknown");
+		expect(backend.text("v/keyhole-vault.json")).toBe('{"format":"keyhole-vault-v1","vaultId":"NOT-AN-ID"}');
+		backend.refuse = (op) => (op === "get" ? 500 : undefined);
+		expect(await updateVaultFile(backend, "w/", { vaultId: A }, isA)).toBe("unknown");
+		expect(backend.objects.has("w/keyhole-vault.json")).toBe(false);
 	});
 });
 
@@ -79,7 +143,7 @@ describe("judging a key by the storage", () => {
 		const backend = new MemoryBackend();
 		const key = generateVaultKey();
 		const fingerprint = await keyFingerprint(key);
-		await writeVaultFile(backend, "v/", fingerprint);
+		await writeVaultFile(backend, "v/", { vaultId: "aaaaaaaaaaaaaaaa", e2eFingerprint: fingerprint });
 		expect(await judgeKey(backend, "v/", key)).toEqual({ verdict: "fits", recorded: true });
 		expect(await judgeKey(backend, "v/", generateVaultKey())).toEqual({ verdict: "other", fingerprint });
 		// A new key is never free while the storage names one.
@@ -92,6 +156,10 @@ describe("judging a key by the storage", () => {
 		await encryptedObject(backend, "v/2026/11/0123456789abcdef0123456789abcdef.khe", key);
 		expect(await judgeKey(backend, "v/", key)).toEqual({ verdict: "fits", recorded: false });
 		expect(await judgeKey(backend, "v/", generateVaultKey())).toEqual({ verdict: "other", fingerprint: null });
+		expect(await judgeKey(backend, "v/", null)).toEqual({ verdict: "other", fingerprint: null });
+		// A file that names only the vault does not name a key either.
+		await writeVaultFile(backend, "v/", { vaultId: "aaaaaaaaaaaaaaaa" });
+		expect(await judgeKey(backend, "v/", key)).toEqual({ verdict: "fits", recorded: false });
 		expect(await judgeKey(backend, "v/", null)).toEqual({ verdict: "other", fingerprint: null });
 	});
 

@@ -31,6 +31,13 @@ export function parseS3List(xml: string): { objects: StoredObject[]; next: strin
 	return { objects: objects.filter((o) => o.key), next: truncated ? tag(xml, "NextContinuationToken") : null };
 }
 
+/** S3 ListObjectsV2 response with a delimiter → the folders (CommonPrefixes), each ending in "/". */
+export function parseS3Folders(xml: string): string[] {
+	return blocks(xml, "CommonPrefixes")
+		.map((c) => tag(c, "Prefix") ?? "")
+		.filter((p) => p.endsWith("/"));
+}
+
 export interface DavEntry {
 	/** Decoded path from the server, e.g. /remote.php/dav/files/me/keyhole/2026/11/a.png */
 	path: string;

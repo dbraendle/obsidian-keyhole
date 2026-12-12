@@ -1,6 +1,6 @@
 import { sha256Hex } from "../crypto";
 import { encodeKeyPath, http, serverDate, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
-import { parseS3List } from "./listing";
+import { parseS3Folders, parseS3List } from "./listing";
 import { multipartUpload } from "./multipart";
 import type { ByteSource } from "./source";
 import { presignUrl, signHeaders, type Credentials } from "./sigv4";
@@ -115,6 +115,18 @@ export class S3Backend implements StorageBackend {
 			token = page.next;
 		} while (token);
 		return out;
+	}
+
+	/** The folders directly below `prefix`: one ListObjectsV2 page with delimiter "/". */
+	async listFolders(prefix: string): Promise<string[]> {
+		const url = this.bucketUrl();
+		url.searchParams.set("list-type", "2");
+		url.searchParams.set("delimiter", "/");
+		url.searchParams.set("max-keys", "1000");
+		if (prefix) url.searchParams.set("prefix", prefix);
+		const headers = await signHeaders(this.creds, { method: "GET", url, headers: {}, payloadHash: await sha256Hex("") });
+		const res = await http({ url: url.toString(), method: "GET", headers }, t("storage.listFailed"));
+		return parseS3Folders(res.text);
 	}
 
 	/**
