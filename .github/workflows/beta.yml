@@ -1,12 +1,12 @@
 name: Beta
 
-# A pushed tag like 0.12.0-beta.1 publishes that commit as a GitHub pre-release (for BRAT).
+# A pushed tag like 0.12.0-beta.1 or 0.12.0-rc.1 publishes that commit as a GitHub pre-release (for BRAT).
 # It never touches main: the community store and Obsidian's updater read manifest.json on
 # main and keep offering the latest regular release. The tag must match manifest.json.
 
 on:
   push:
-    tags: ["*-beta.*"]
+    tags: ["*-beta.*", "*-rc.*"]
 
 permissions:
   contents: read
@@ -55,4 +55,4 @@ jobs:
         run: |
           gh release create "$TAG" main.js manifest.json styles.css \
             --verify-tag --prerelease --latest=false --title "$TAG" \
-            --notes "Beta for testing with BRAT. Not in the community store; see CHANGELOG.md (Unreleased) for what is new."
+            --notes "Pre-release for testing with BRAT. Not in the community store; see CHANGELOG.md (Unreleased) for what is new."
