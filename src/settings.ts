@@ -113,7 +113,7 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	optimizeImages: true,
 	imageMaxEdge: 2560,
 	imageQuality: 85,
-	imageMetadata: "strip",
+	imageMetadata: "keep",
 	toolbarPrompted: false,
 	setupDone: false,
 	toolbarReplacesAttach: false,
