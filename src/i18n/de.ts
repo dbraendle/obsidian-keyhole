@@ -209,8 +209,6 @@ export const de: Record<TextKey, string> = {
 	"settings.toolbar.replace": "Statt der Büroklammer",
 	"notice.toolbarReplaced": "Keyhole: Der Upload-Knopf sitzt jetzt anstelle der Büroklammer in der mobilen Werkzeugleiste.",
 	"settings.toolbar.unavailable": "Diese Obsidian-Version lässt Plugins die mobile Werkzeugleiste nicht ändern. Füge den Befehl „Dateien hochladen“ selbst unter Einstellungen → Werkzeugleiste hinzu.",
-	"settings.iosOriginalVideos": "Original-Videos vom iPhone",
-	"settings.iosOriginalVideos.desc": "Nur für Keyholes Upload-Knopf auf iPhone und iPad. Aus: iOS verkleinert Videos beim Auswählen (empfohlen); dasselbe Video zweimal ausgewählt wird dann zweimal gespeichert, weil iOS es jedes Mal leicht anders umwandelt. An: das Original in voller Qualität, oft um ein Vielfaches größer (4K), und dasselbe Video wird wiedererkannt (mit „Jede Datei nur einmal speichern“). Solange es an ist, bietet Keyholes Auswahl nur Bilder, Videos, Audio und gängige Dokumente an.",
 	"settings.maxUpload": "Maximale Upload-Größe (MB)",
 	"settings.maxUpload.desc": "Größere Dateien überlässt Keyhole Obsidian.",
 	"settings.trashMoved": "Lokale Kopien nach dem Verschieben entfernen",
@@ -304,6 +302,8 @@ export const de: Record<TextKey, string> = {
 	"cleanup.confirm.title": "Zum Löschen vormerken?",
 	"cleanup.confirm.text": "1 Datei wird zum Löschen vorgemerkt. Sie bleibt im Speicher, und Links darauf funktionieren weiter, bis du vorgemerkte Dateien löschst, frühestens in {days} Tagen. Wird sie auf irgendeinem Gerät angezeigt, ist der Vermerk wieder weg.|{count} Dateien werden zum Löschen vorgemerkt. Sie bleiben im Speicher, und Links darauf funktionieren weiter, bis du vorgemerkte Dateien löschst, frühestens in {days} Tagen. Wird eine davon auf irgendeinem Gerät angezeigt, ist ihr Vermerk wieder weg.",
 
+	"hint.uploading": "1 Datei wird in deinen Speicher hochgeladen …|{count} Dateien werden in deinen Speicher hochgeladen …",
+	"hint.uploaded": "1 Datei hochgeladen.|{count} Dateien hochgeladen.",
 	"hint.text": "Diese Notiz hat einen lokalen Anhang.|Diese Notiz hat {count} lokale Anhänge.",
 	"hint.move": "Zu Keyhole verschieben",
 	"hint.dismiss": "Ausblenden",

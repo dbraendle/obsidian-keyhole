@@ -167,7 +167,7 @@ export default class KeyholePlugin extends Plugin {
 				if (file === this.app.workspace.getActiveFile()) hint.update();
 			}),
 		);
-		const attacher = new Attacher({ app: this.app, settings: () => this.settings, migrator, onSettled: () => hint.update() });
+		const attacher = new Attacher({ app: this.app, settings: () => this.settings, migrator, onSettled: () => hint.update(), status: hint });
 
 		this.addCommand({
 			id: "restore-note",

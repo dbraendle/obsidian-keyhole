@@ -3,13 +3,45 @@ import { t } from "./i18n";
 import type { Migrator } from "./migrate";
 import type { KeyholeSettings } from "./settings";
 
+/** How long "uploaded" stays in the bar after the last upload of a note. */
+const UPLOADED_SHOWN_MS = 3000;
+
 /**
- * A small bar at the top of a note that still has local attachments, offering to
- * move them – e.g. photos shared into Obsidian from the phone. Nothing happens
- * without a tap; dismissed notes stay quiet until the app restarts.
+ * A small bar at the top of a note: while files of this note upload, it says so (a status of the
+ * note, inside its content, never over the app's navigation); otherwise, if the note still has
+ * local attachments, it offers to move them – e.g. photos shared into Obsidian from the phone.
+ * Nothing happens without a tap; dismissed notes stay quiet until the app restarts.
  */
 export class LocalAttachmentHint {
 	private readonly dismissed = new Set<string>();
+	/** Uploads per note path: how many are running, and how many finished in this burst. */
+	private readonly uploads = new Map<string, { running: number; done: number; finishedAt: number }>();
+
+	/** Files of `notePath` started uploading. */
+	uploadStarted(notePath: string, count: number): void {
+		const u = this.uploads.get(notePath) ?? { running: 0, done: 0, finishedAt: 0 };
+		u.running += count;
+		this.uploads.set(notePath, u);
+		this.update();
+	}
+
+	/** One file of `notePath` finished uploading (or stayed local). */
+	uploadFinished(notePath: string, uploaded: boolean): void {
+		const u = this.uploads.get(notePath);
+		if (!u) return;
+		u.running = Math.max(0, u.running - 1);
+		if (uploaded) u.done++;
+		if (!u.running) {
+			u.finishedAt = Date.now();
+			// "Uploaded" stays for a moment, then the bar goes back to its usual job.
+			window.setTimeout(() => {
+				const now = this.uploads.get(notePath);
+				if (now && !now.running) this.uploads.delete(notePath);
+				this.update();
+			}, UPLOADED_SHOWN_MS);
+		}
+		this.update();
+	}
 
 	constructor(
 		private readonly app: App,
@@ -48,6 +80,24 @@ export class LocalAttachmentHint {
 
 	private updateView(view: MarkdownView): void {
 		const file = view.file;
+		const upload = file ? this.uploads.get(file.path) : undefined;
+		if (file && upload && (upload.running || upload.done)) {
+			const state = upload.running ? `uploading-${upload.running}` : `uploaded-${upload.done}`;
+			for (const target of this.targets(view)) {
+				const existing = target.querySelector(":scope > .keyhole-hint");
+				if (existing?.getAttribute("data-state") === state) continue;
+				existing?.remove();
+				const bar = createDiv({ cls: "keyhole-hint keyhole-hint-status", attr: { "data-state": state } });
+				setIcon(bar.createSpan({ cls: "keyhole-hint-icon" }), upload.running ? "loader" : "check");
+				bar.createSpan({
+					cls: "keyhole-hint-text",
+					text: upload.running ? t("hint.uploading", { count: upload.running }) : t("hint.uploaded", { count: upload.done }),
+				});
+				const title = target.querySelector(":scope > .inline-title");
+				target.insertBefore(bar, title ? title.nextSibling : target.firstChild);
+			}
+			return;
+		}
 		const count = file && this.settings().suggestMove && !this.dismissed.has(file.path) ? this.migrator.countLocalAttachments(file) : 0;
 		for (const target of this.targets(view)) {
 			const existing = target.querySelector(":scope > .keyhole-hint");

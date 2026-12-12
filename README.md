@@ -208,6 +208,7 @@ Keyhole connects **only** to the storage you configure, to upload and download y
 
 ## Limitations
 
+- **Videos from the iPhone's photo library are converted by iOS** when they are picked in Obsidian (Obsidian's app decides this, not Keyhole), with slightly different bytes each time. The same video picked twice is therefore stored twice, even with "Store each file only once". Videos recorded directly in Obsidian, or picked from the Files app, arrive unchanged. Videos recorded directly in Obsidian are not saved to the Photos app by iOS.
 - Without Keyhole installed, the embeds show as broken images. The links contain the file name, so nothing is lost, and *Bring all Keyhole files back* restores normal attachments at any time.
 - Obsidian Publish cannot show Keyhole files.
 - Plain WebDAV downloads media completely before playback. Use S3 or the Keyhole server for large videos.

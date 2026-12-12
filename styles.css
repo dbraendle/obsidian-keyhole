@@ -387,3 +387,14 @@ body.keyhole-modal-open .workspace .keyhole-pdf-pages {
 .keyhole-setup-ok {
 	color: var(--text-success);
 }
+
+/* Upload status of the note (see hint.ts): the icon turns while files upload. */
+.keyhole-hint-status[data-state^="uploading"] .keyhole-hint-icon svg {
+	animation: keyhole-spin 1.2s linear infinite;
+}
+
+@keyframes keyhole-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}

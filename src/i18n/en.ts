@@ -218,8 +218,6 @@ export const en = {
 	"settings.toolbar.replace": "Instead of the paper clip",
 	"notice.toolbarReplaced": "Keyhole: the upload button took the place of the paper clip in the mobile toolbar.",
 	"settings.toolbar.unavailable": "This Obsidian version does not let plugins change the mobile toolbar. Add the command “Upload files” yourself under Settings → Toolbar.",
-	"settings.iosOriginalVideos": "Original videos from the iPhone",
-	"settings.iosOriginalVideos.desc": "Only for Keyhole's upload button on iPhone and iPad. Off: iOS makes videos smaller when you pick them (recommended); the same video picked twice is then stored twice, because iOS converts it slightly differently each time. On: the original in full quality, often several times larger (4K), and the same video is recognized again (with \"Store each file only once\"). While on, Keyhole's picker offers pictures, videos, audio and common documents only.",
 	"settings.maxUpload": "Maximum upload size (MB)",
 	"settings.maxUpload.desc": "Larger files are left to Obsidian.",
 	"settings.trashMoved": "Remove local copies after moving",
@@ -317,6 +315,8 @@ export const en = {
 	"cleanup.confirm.text": "1 file will be marked for deletion. It stays in your storage, and links to it keep working, until you delete marked files, at the earliest in {days} days. Showing it on any device takes the mark back.|{count} files will be marked for deletion. They stay in your storage, and links to them keep working, until you delete marked files, at the earliest in {days} days. Showing one on any device takes its mark back.",
 
 	// Hint bar
+	"hint.uploading": "Uploading 1 file to your storage…|Uploading {count} files to your storage…",
+	"hint.uploaded": "1 file uploaded.|{count} files uploaded.",
 	"hint.text": "This note has 1 local attachment.|This note has {count} local attachments.",
 	"hint.move": "Move to Keyhole",
 	"hint.dismiss": "Hide",

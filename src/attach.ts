@@ -1,9 +1,9 @@
-import { Notice, Platform, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type TFile } from "obsidian";
+import { Notice, type App, type Editor, type MarkdownFileInfo, type MarkdownView, type TFile } from "obsidian";
 import { t } from "./i18n";
 import { editingView, type Migrator } from "./migrate";
 import { messageOf } from "./render";
 import type { KeyholeSettings } from "./settings";
-import { clipboardIsRichText, IOS_PICKER_ACCEPT, nameFor, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
+import { clipboardIsRichText, nameFor, runLimited, shouldUpload, UPLOAD_CONCURRENCY } from "./upload-rules";
 
 export interface AttachContext {
 	app: App;
@@ -11,6 +11,8 @@ export interface AttachContext {
 	migrator: Migrator;
 	/** Called when a file's upload has settled, either way (the hint bar may need to show or hide). */
 	onSettled?: () => void;
+	/** The note's status bar: files of a note started and finished uploading. */
+	status?: { uploadStarted(notePath: string, count: number): void; uploadFinished(notePath: string, uploaded: boolean): void };
 }
 
 /** Large files are written into the vault in pieces of this size, so they never have to fit into memory. */
@@ -73,9 +75,6 @@ export class Attacher {
 			cls: "keyhole-file-input",
 			attr: { type: "file", multiple: "" },
 		});
-		// On iOS, naming the original formats makes iOS hand over videos unconverted (see
-		// IOS_PICKER_ACCEPT). Off by default: converted videos are much smaller.
-		if (Platform.isIosApp && this.ctx.settings().iosOriginalVideos) input.setAttribute("accept", IOS_PICKER_ACCEPT);
 		const cleanup = () => input.remove();
 		input.addEventListener("cancel", cleanup);
 		input.addEventListener("change", () => {
@@ -124,15 +123,20 @@ export class Attacher {
 		}
 
 		// 3. Up to the storage, a few at a time: on phones every upload holds a lot of the file in memory.
+		// The note's own bar shows that it is uploading (see hint.ts), not a notice over the app.
+		this.ctx.status?.uploadStarted(note.path, added.length);
 		await runLimited(added, UPLOAD_CONCURRENCY, async ({ file, link, data }) => {
 			const name = file.name;
+			let uploaded = false;
 			try {
 				const result = await migrator.moveAdded(file, note, link, data);
+				uploaded = result.rewritten;
 				if (!result.rewritten) new Notice(t("notice.linkChanged", { name }), ERROR_NOTICE_MS);
 			} catch (err) {
 				new Notice(t("notice.uploadFailedKept", { name, reason: messageOf(err) }), ERROR_NOTICE_MS);
 			} finally {
 				migrator.busy.delete(file);
+				this.ctx.status?.uploadFinished(note.path, uploaded);
 				this.ctx.onSettled?.();
 			}
 		});
