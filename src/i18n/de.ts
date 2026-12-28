@@ -31,7 +31,7 @@ export const de: Record<TextKey, string> = {
 	"upload.sizeMismatch": "der Speicher zeigt die Datei mit {actual} statt {expected} Bytes an",
 	"notice.secretIsVaultKey": "Das sieht nach deinem Verschlüsselungsschlüssel aus (keyhole-key-v1:…), nicht nach dem Secret des Speichers. Der Verschlüsselungsschlüssel gehört unter „Verschlüsselung“; hierher gehört der Secret Access Key oder das Token deines Speicheranbieters. Es wurde nichts gespeichert.",
 	"setup.hint.secret": "Keyhole: Auf diesem Gerät fehlt ein passendes Speicher-Secret für diesen Vault (noch keins gespeichert oder eins für eine andere Adresse). Speichere es unter Einstellungen → Keyhole → Speicher.",
-	"setup.hint.key": "Keyhole: Dieser Vault nutzt Verschlüsselung, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn unter Einstellungen → Keyhole → Verschlüsselung → „Ich habe schon einen Schlüssel“ ein.",
+	"setup.hint.key": "Keyhole: Dieser Vault nutzt Verschlüsselung, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn unter Einstellungen → Keyhole → Verschlüsselung ein.",
 	"notice.pasteFirst": "Keyhole: Füge zuerst den Wert ein.",
 	"notice.secretSaved": "Keyhole: Auf diesem Gerät gespeichert.",
 	"notice.testing": "Keyhole: Teste die Verbindung …",
@@ -69,6 +69,8 @@ export const de: Record<TextKey, string> = {
 
 	"storage.noSecret": "Auf diesem Gerät fehlt noch: {what}. Trage es in den Keyhole-Einstellungen ein.",
 	"e2e.noKey": "Diese Datei ist verschlüsselt, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn in den Keyhole-Einstellungen unter „Verschlüsselung“ ein.",
+	"e2e.noKeyUpload": "Dieser Vault nutzt Verschlüsselung, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn in den Keyhole-Einstellungen unter „Verschlüsselung“ ein.",
+	"e2e.learned": "Dieser Vault nutzt Verschlüsselung. Das hat dieses Gerät erst jetzt aus deinem Speicher erfahren. Es wurde nichts hochgeladen; versuch es noch einmal.",
 	"e2e.wrongKey": "Entschlüsseln nicht möglich: Der Schlüssel auf diesem Gerät passt nicht, oder die Datei wurde im Speicher verändert oder beschädigt.",
 	"e2e.notEncrypted": "Entschlüsseln nicht möglich: Die gespeicherte Datei ist keine von Keyhole verschlüsselte Datei.",
 	"e2e.setup.title": "Ende-zu-Ende-Verschlüsselung einrichten",

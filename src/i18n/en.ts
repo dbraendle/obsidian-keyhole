@@ -35,7 +35,7 @@ export const en = {
 	"upload.sizeMismatch": "the storage shows the file with {actual} bytes instead of {expected}",
 	"notice.secretIsVaultKey": "This looks like your encryption key (keyhole-key-v1:…), not the storage's secret. The encryption key belongs under Encryption; here goes the secret access key or token from your storage provider. Nothing was saved.",
 	"setup.hint.secret": "Keyhole: this device has no usable storage secret for this vault (none saved yet, or one for another address). Open Settings → Keyhole → Storage to save it.",
-	"setup.hint.key": "Keyhole: this vault uses encryption, and this device does not have the key yet. Add it under Settings → Keyhole → Encryption → \"I already have a key\".",
+	"setup.hint.key": "Keyhole: this vault uses encryption, and this device does not have the key yet. Add it under Settings → Keyhole → Encryption.",
 	"notice.pasteFirst": "Keyhole: paste the value first.",
 	"notice.secretSaved": "Keyhole: saved on this device.",
 	"notice.testing": "Keyhole: testing connection…",
@@ -77,6 +77,8 @@ export const en = {
 	// Storage errors
 	"storage.noSecret": "No {what} on this device yet. Add it in the Keyhole settings.",
 	"e2e.noKey": "This file is encrypted, and this device does not have the encryption key yet. Add it in the Keyhole settings under Encryption.",
+	"e2e.noKeyUpload": "This vault uses encryption, and this device does not have the encryption key yet. Add it in the Keyhole settings under Encryption.",
+	"e2e.learned": "This vault uses encryption, which this device has only just learned from your storage. Nothing was uploaded; try again.",
 	"e2e.wrongKey": "Cannot decrypt: the key on this device does not fit, or the file was changed or damaged in the storage.",
 	"e2e.notEncrypted": "Cannot decrypt: the stored file is not a Keyhole-encrypted file.",
 	"e2e.setup.title": "Set up end-to-end encryption",

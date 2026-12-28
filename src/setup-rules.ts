@@ -34,6 +34,8 @@ export function setupOffer(s: SetupState): SetupOffer {
 export interface DedupOfferState {
 	/** This device can use the vault's storage (address and secret are there). */
 	storageUsable: boolean;
+	/** The vault encrypts its uploads and this device lacks the key: it uploads nothing yet, and is told so. */
+	keyMissing: boolean;
 	/** "Store each file only once" is on already. */
 	dedupOn: boolean;
 	/** The question was asked for this vault before (synced). */
@@ -47,8 +49,8 @@ export interface DedupOfferState {
  * while devices with Keyhole 0.11 may still be around (their clean-up deletes for good and does
  * not know that a file was linked again), and Keyhole cannot see which versions the other
  * devices run: only the user can say that all of them are updated. Never together with another
- * dialog; then it is asked on the next start.
+ * dialog or with the notice about a missing encryption key; then it is asked on a later start.
  */
 export function shouldOfferDedup(s: DedupOfferState): boolean {
-	return s.storageUsable && !s.dedupOn && !s.offered && !s.otherDialog;
+	return s.storageUsable && !s.keyMissing && !s.dedupOn && !s.offered && !s.otherDialog;
 }

@@ -74,6 +74,16 @@ describe("the question about storing each file only once", () => {
 		expect(d.state.asked).toBe(1);
 	});
 
+	it("waits while the vault's encryption key is missing on this device (it is told about the key instead)", async () => {
+		const d = device({ e2eEnabled: true, e2eFingerprint: "0123456789abcdef" });
+		await d.start();
+		expect(d.state.asked).toBe(0);
+		expect(d.plugin.settings.dedupOffered).toBe(false);
+		d.plugin.keyMatches = true;
+		await d.start();
+		expect(d.state.asked).toBe(1);
+	});
+
 	it("never asks a vault that has it on already, also after it is turned off", async () => {
 		const d = device({ dedupUploads: true });
 		await d.start();

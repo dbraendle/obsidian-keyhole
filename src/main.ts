@@ -432,7 +432,7 @@ export default class KeyholePlugin extends Plugin {
 
 	/** The storage, for everything that uploads, marks or deletes: writes wait for the vault check. */
 	getBackend(): StorageBackend {
-		this.backend ??= guardWrites(this.rawBackend(), () => this.ensureLocation());
+		this.backend ??= guardWrites(this.rawBackend(), () => this.gateWrite());
 		return this.backend;
 	}
 
@@ -630,10 +630,22 @@ export default class KeyholePlugin extends Plugin {
 		return t(state === "folder" ? "vault.blocked.folder" : "vault.blocked.bucket");
 	}
 
-	/** Before a write (see getBackend): rejects with the reason if this vault may not write there. */
+	/** Rejects with the reason if this vault may not write where its settings point. */
 	private async ensureLocation(): Promise<void> {
 		const state = await this.checkLocation();
 		if (state !== "ok") throw new StorageError(this.locationMessage(state));
+	}
+
+	/**
+	 * Before every write (see getBackend): the vault check. It also rejects if this very check
+	 * learned from the storage that the vault uses encryption (the storage could not be asked
+	 * before): what is about to be written was prepared without knowing that, so it must not go
+	 * up as it is. The next attempt knows.
+	 */
+	private async gateWrite(): Promise<void> {
+		const known = this.settings.e2eFingerprint;
+		await this.ensureLocation();
+		if (this.settings.e2eFingerprint !== known) throw new StorageError(t("e2e.learned"));
 	}
 
 	/** On start: so a conflict is asked about before anything is uploaded. False if held back. */
@@ -739,12 +751,14 @@ export default class KeyholePlugin extends Plugin {
 	 * produce files the other devices cannot read.
 	 */
 	private async keyForUploads(): Promise<Uint8Array<ArrayBuffer> | null> {
+		// The vault check comes first: it may only now learn from the storage that this vault uses
+		// encryption (settings that did not sync, a storage that was not reachable on start), and
+		// that decides everything below. Another vault's place is refused here too, with the reason.
+		await this.ensureLocation();
 		if (!this.settings.e2eEnabled) return null;
 		const key = this.vaultKey();
-		if (!key) throw new StorageError(t("e2e.noKey"));
+		if (!key) throw new StorageError(t("e2e.noKeyUpload"));
 		if ((await keyFingerprint(key)) !== this.settings.e2eFingerprint) throw new StorageError(t("e2e.keyMismatch"));
-		// Another vault's place: its file names its key, not this vault's. Say why nothing is uploaded.
-		await this.ensureLocation();
 		// The settings may come from a device that created a key of its own: the storage has the last word.
 		// If it cannot be asked (offline), the check above stands; the upload needs the storage anyway.
 		const verdict = await this.checkStorageKey(key).catch(() => "ok" as const);
@@ -1092,7 +1106,8 @@ export default class KeyholePlugin extends Plugin {
 			await this.saveData(s);
 			return;
 		}
-		if (!shouldOfferDedup({ storageUsable: this.secretUsable(), dedupOn: s.dedupUploads, offered: s.dedupOffered, otherDialog })) return;
+		const keyMissing = s.e2eEnabled && !this.keyMatches;
+		if (!shouldOfferDedup({ storageUsable: this.secretUsable(), keyMissing, dedupOn: s.dedupUploads, offered: s.dedupOffered, otherDialog })) return;
 		// Asked once, whatever the answer (also if the dialog is just closed).
 		s.dedupOffered = true;
 		await this.saveData(s);

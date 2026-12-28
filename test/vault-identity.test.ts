@@ -247,7 +247,7 @@ describe("a device whose settings did not sync, in a vault that uses encryption"
 		expect(plugin.settings.e2eFingerprint).toBe(fingerprint);
 		expect(plugin.settings.e2eEnabled).toBe(true);
 		// No key on this device yet: the upload is refused instead of going up in the clear.
-		await expect(keyForUploads(plugin)).rejects.toThrow(t("e2e.noKey"));
+		await expect(keyForUploads(plugin)).rejects.toThrow(t("e2e.noKeyUpload"));
 	});
 
 	it("also after \"Connect\": the id first, then the fingerprint", async () => {
@@ -261,7 +261,39 @@ describe("a device whose settings did not sync, in a vault that uses encryption"
 		expect(plugin.settings.vaultId).toBe(A);
 		expect(plugin.settings.e2eFingerprint).toBe(fingerprint);
 		expect(plugin.settings.e2eEnabled).toBe(true);
-		await expect(keyForUploads(plugin)).rejects.toThrow(t("e2e.noKey"));
+		await expect(keyForUploads(plugin)).rejects.toThrow(t("e2e.noKeyUpload"));
+	});
+
+	it("when the storage could not be asked on start: the first upload asks it before it decides whether to encrypt", async () => {
+		const backend = new MemoryBackend();
+		const fingerprint = await keyFingerprint(generateVaultKey());
+		await writeVaultFile(backend, "v/", { vaultId: A, e2eFingerprint: fingerprint });
+		const { plugin } = device(backend);
+		// Start without a connection: the check learns nothing and holds nothing back.
+		backend.fail = true;
+		expect(await plugin.checkLocation()).toBe("ok");
+		expect(plugin.settings.e2eEnabled).toBe(false);
+		// Back online, a file is added: no "unencrypted" answer before the storage was asked.
+		backend.fail = false;
+		await expect(keyForUploads(plugin)).rejects.toThrow(t("e2e.noKeyUpload"));
+		expect(plugin.settings.e2eFingerprint).toBe(fingerprint);
+	});
+
+	it("a write prepared before the vault's encryption was known does not go up as it is", async () => {
+		const backend = new MemoryBackend();
+		const fingerprint = await keyFingerprint(generateVaultKey());
+		await writeVaultFile(backend, "v/", { vaultId: A, e2eFingerprint: fingerprint });
+		const { plugin, upload } = device(backend);
+		// The storage cannot be asked while the upload decides (unencrypted, as far as it knows) …
+		backend.fail = true;
+		expect(await keyForUploads(plugin)).toBeNull();
+		// … and answers a moment later, when the bytes are about to go up.
+		backend.fail = false;
+		await expect(upload()).rejects.toThrow(t("e2e.learned"));
+		expect([...backend.objects.keys()]).toEqual(["v/keyhole-vault.json"]);
+		// The next attempt knows: refused for the missing key, still nothing in the storage.
+		await expect(keyForUploads(plugin)).rejects.toThrow(t("e2e.noKeyUpload"));
+		expect([...backend.objects.keys()]).toEqual(["v/keyhole-vault.json"]);
 	});
 
 	it("encrypts right away where the device has the vault's key already (kept by an earlier version)", async () => {
