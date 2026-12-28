@@ -65,7 +65,7 @@ img.keyhole-loading {
 	color: var(--text-error);
 }
 
-.keyhole-status-uploading {
+.keyhole-status-unfinished {
 	color: var(--text-muted);
 }
 
@@ -311,6 +311,11 @@ body.keyhole-modal-open .workspace .keyhole-pdf-pages {
 	color: var(--text-error);
 }
 
+/* "Use “my-vault/”" under the folder field of the set-up guide. */
+.keyhole-prefix-suggestion {
+	cursor: pointer;
+}
+
 .keyhole-overview-modal {
 	width: min(760px, 96vw);
 }
@@ -381,4 +386,23 @@ body.keyhole-modal-open .workspace .keyhole-pdf-pages {
 
 .keyhole-setup-ok {
 	color: var(--text-success);
+}
+
+/* Upload status of the note (see hint.ts): the icon turns while files upload. */
+.keyhole-hint-status[data-state^="uploading"] .keyhole-hint-icon svg {
+	animation: keyhole-spin 1.2s linear infinite;
+}
+
+@keyframes keyhole-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+/* "Delete marked files": the names of the files about to be deleted. */
+.keyhole-confirm-list {
+	max-height: 30vh;
+	overflow-y: auto;
+	font-size: var(--font-ui-small);
+	word-break: break-all;
 }

@@ -1,9 +1,13 @@
 import { Modal, Notice, PluginSettingTab, Setting, type App, type SettingDefinitionItem } from "obsidian";
 import { exportVaultKey, generateVaultKey, importVaultKey } from "./e2e/format";
-import { t } from "./i18n";
+import { t, type TextKey } from "./i18n";
+import { normalizePrefix } from "./link";
+import { MIN_MARK_DAYS } from "./marks";
 import type KeyholePlugin from "./main";
+import type { KeySetupResult } from "./main";
+import { prefixProblem, suggestedPrefix } from "./prefix";
 import type { ToolbarMode } from "./toolbar";
-import { bindingId, checkBinding, HTTP_SECRET_ID, S3_SECRET_ID } from "./secrets";
+import { fieldValue, HTTP_SECRET_ID, looksLikeVaultKey, S3_SECRET_ID, type StorageSecretId } from "./secrets";
 
 export class KeyholeSettingTab extends PluginSettingTab {
 	constructor(
@@ -177,11 +181,6 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						control: { type: "number", key: "maxUploadMB", min: 1, max: 2048 },
 					},
 					{
-						name: t("settings.fallback"),
-						desc: t("settings.fallback.desc"),
-						control: { type: "toggle", key: "fallbackToLocal" },
-					},
-					{
 						name: t("settings.trashMoved"),
 						desc: t("settings.trashMoved.desc"),
 						control: { type: "toggle", key: "trashMovedAttachments" },
@@ -193,8 +192,12 @@ export class KeyholeSettingTab extends PluginSettingTab {
 					},
 					{
 						name: t("settings.prefix"),
-						desc: t("settings.prefix.desc"),
-						control: { type: "text", key: "keyPrefix", placeholder: "my-vault/" },
+						render: (setting) => this.renderPrefix(setting),
+					},
+					{
+						name: t("settings.dedup"),
+						desc: t("settings.dedup.desc"),
+						control: { type: "toggle", key: "dedupUploads" },
 					},
 					{
 						name: t("settings.alias"),
@@ -210,22 +213,7 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						name: t("settings.e2e.setup"),
 						desc: t("settings.e2e.setup.desc"),
 						visible: () => !s.e2eFingerprint,
-						action: () => {
-							// Never replace a key that is already on this device: files may depend on it.
-							const existing = this.plugin.vaultKey();
-							if (existing) {
-								void this.plugin.setUpEncryption(existing).then(() => {
-									this.refreshDomState();
-									new Notice(t("notice.e2eAdopted"), 10000);
-								});
-								return;
-							}
-							new EncryptionSetupModal(this.app, async (key) => {
-								await this.plugin.setUpEncryption(key);
-								this.refreshDomState();
-								new Notice(t("notice.e2eOn"));
-							}).open();
-						},
+						action: () => void turnOnEncryption(this.app, this.plugin, () => this.refreshDomState()),
 					},
 					{
 						// Encryption may be set up on another device whose settings have not arrived here yet.
@@ -303,6 +291,19 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						control: { type: "toggle", key: "streamLargeMedia" },
 					},
 					{
+						// Only this device's copies: it belongs with the cache, not with the vault-wide tools.
+						name: t("settings.clearCache"),
+						desc: t("settings.clearCache.desc"),
+						action: () => void this.plugin.clearCache(),
+					},
+				],
+			},
+			{
+				// Actions on the whole vault and its storage.
+				type: "group",
+				heading: t("settings.tools"),
+				items: [
+					{
 						name: t("settings.overview"),
 						desc: t("settings.overview.desc"),
 						action: () => this.plugin.openOverview(),
@@ -313,14 +314,24 @@ export class KeyholeSettingTab extends PluginSettingTab {
 						action: () => this.plugin.files.cleanup(),
 					},
 					{
+						name: t("settings.marks.days"),
+						desc: t("settings.marks.days.desc", { min: MIN_MARK_DAYS }),
+						control: { type: "number", key: "deleteMarkedDays", min: MIN_MARK_DAYS, max: 3650 },
+					},
+					{
+						name: t("settings.marks.delete"),
+						desc: t("settings.marks.delete.desc"),
+						action: () => void this.plugin.files.confirmDeleteMarked(),
+					},
+					{
+						name: t("settings.moveAll"),
+						desc: t("settings.moveAll.desc"),
+						action: () => this.plugin.moveAllToStorage(),
+					},
+					{
 						name: t("settings.restoreVault"),
 						desc: t("settings.restoreVault.desc"),
 						action: () => void this.plugin.files.restoreVault(),
-					},
-					{
-						name: t("settings.clearCache"),
-						desc: t("settings.clearCache.desc"),
-						action: () => void this.plugin.clearCache(),
 					},
 				],
 			},
@@ -346,6 +357,43 @@ export class KeyholeSettingTab extends PluginSettingTab {
 		);
 	}
 
+	/**
+	 * The folder in storage, optional (empty: the top level). An unusable value is never saved (the
+	 * previous one stays). Emptying it is refused while other vaults keep files in folders of the
+	 * same bucket (one folder listing when leaving the field, see otherVaultFolders).
+	 */
+	private renderPrefix(setting: Setting): void {
+		const settings = this.plugin.settings;
+		setting.setDesc(t("settings.prefix.desc"));
+		setting.addText((text) => {
+			text.setPlaceholder(suggestedPrefix(this.app.vault.getName())).setValue(settings.keyPrefix);
+			text.onChange((value) => {
+				// A folder is saved as typed once usable; an empty or unusable value is decided when leaving the field.
+				const prefix = normalizePrefix(value);
+				if (prefixProblem(value) || !prefix || prefix === settings.keyPrefix) return;
+				void this.setControlValue("keyPrefix", prefix);
+			});
+			text.inputEl.addEventListener("blur", () => {
+				const value = text.getValue();
+				if (prefixProblem(value)) {
+					if (value.trim() === settings.keyPrefix.trim()) return;
+					new Notice(t("notice.prefixRejected", { reason: t("prefix.invalid") }), 10000);
+					text.setValue(settings.keyPrefix);
+					return;
+				}
+				if (normalizePrefix(value) || !settings.keyPrefix) return;
+				void this.plugin.rootRefusal().then(async (reason) => {
+					if (reason) {
+						new Notice(t("notice.prefixRejected", { reason }), 15000);
+						text.setValue(settings.keyPrefix);
+						return;
+					}
+					await this.setControlValue("keyPrefix", "");
+				});
+			});
+		});
+	}
+
 	/** The storage name is part of every link: show it, and change it only through a warning. */
 	private renderAlias(setting: Setting): void {
 		const describe = () => setting.setDesc(t("settings.alias.desc", { alias: this.plugin.settings.alias }));
@@ -360,40 +408,46 @@ export class KeyholeSettingTab extends PluginSettingTab {
 		);
 	}
 
-	private renderSecret(setting: Setting, refKey: "s3SecretKeyRef" | "httpSecretRef", id: string): void {
+	private renderSecret(setting: Setting, refKey: "s3SecretKeyRef" | "httpSecretRef", baseId: StorageSecretId): void {
 		const settings = this.plugin.settings;
 		const address = () => (refKey === "s3SecretKeyRef" ? settings.s3Endpoint : settings.httpUrl);
-		const stored = () => Boolean(this.app.secretStorage.getSecret(id));
+		const stored = () => this.plugin.secretState(baseId, address()) !== "missing";
 		// A secret saved for another host is not used: say so, instead of "saved".
-		const usable = () => stored() && checkBinding(this.app.secretStorage.getSecret(bindingId(id)), address()) === "ok";
-		const describe = () =>
+		const describe = () => {
+			const state = this.plugin.secretState(baseId, address());
 			setting.setDesc(
-				usable() ? t("settings.secret.saved") : stored() ? t("settings.secret.otherHost") : t("settings.secret.missing"),
+				t(state === "saved" ? "settings.secret.saved" : state === "other-host" ? "settings.secret.otherHost" : "settings.secret.missing"),
 			);
+		};
 		describe();
-		let value = "";
+		// Read from the field when the button is pressed: on phones, pasting or autofill does not
+		// always fire a change event, so a value kept from onChange can still be empty.
+		let field: HTMLInputElement | null = null;
 		setting.addText((text) => {
 			text.inputEl.type = "password";
 			text.inputEl.autocomplete = "off";
-			text.setPlaceholder(stored() ? "••••••••" : t("settings.secret.placeholder")).onChange((v) => (value = v.trim()));
+			text.setPlaceholder(stored() ? "••••••••" : t("settings.secret.placeholder"));
+			field = text.inputEl;
 		});
 		setting.addButton((button) =>
 			button
 				.setButtonText(t("settings.secret.save"))
 				.setCta()
 				.onClick(async () => {
+					const value = fieldValue(field);
 					if (!value) {
 						new Notice(t("notice.pasteFirst"));
 						return;
 					}
-					this.app.secretStorage.setSecret(id, value);
-					this.plugin.bindSecret(id, address());
+					if (looksLikeVaultKey(value)) {
+						new Notice(t("notice.secretIsVaultKey"), 10000);
+						return;
+					}
+					const id = this.plugin.saveSecret(baseId, value, address());
 					await this.setControlValue(refKey, id);
-					value = "";
-					const input = setting.controlEl.querySelector("input");
-					if (input) {
-						input.value = "";
-						input.placeholder = "••••••••";
+					if (field) {
+						field.value = "";
+						field.placeholder = "••••••••";
 					}
 					describe();
 					new Notice(t("notice.secretSaved"));
@@ -404,24 +458,22 @@ export class KeyholeSettingTab extends PluginSettingTab {
 	/** On a device that does not have the vault's encryption key yet: paste it once. */
 	private renderKeyEntry(setting: Setting, description: string): void {
 		setting.setDesc(description);
-		let value = "";
+		let field: HTMLInputElement | null = null;
 		setting.addText((text) => {
 			text.inputEl.type = "password";
 			text.inputEl.autocomplete = "off";
-			text.setPlaceholder("keyhole-key-v1:…").onChange((v) => (value = v.trim()));
+			text.setPlaceholder("keyhole-key-v1:…");
+			field = text.inputEl;
 		});
 		setting.addButton((button) =>
 			button
 				.setButtonText(t("settings.secret.save"))
 				.setCta()
 				.onClick(async () => {
-					const result = await this.plugin.addVaultKey(value);
-					if (result === "ok") {
-						new Notice(t("notice.e2eKeyAdded"));
-						this.refreshDomState();
-					} else {
-						new Notice(t(result === "invalid" ? "notice.e2eKeyInvalid" : "notice.e2eKeyOther"), 8000);
-					}
+					const result = await this.plugin.addVaultKey(fieldValue(field));
+					new Notice(t(keyEntryMessage(result)), result === "ok" ? 4000 : 10000);
+					// Also after "other-key": the settings may have taken over the fingerprint the storage names.
+					this.refreshDomState();
 				}),
 		);
 	}
@@ -431,13 +483,67 @@ export class KeyholeSettingTab extends PluginSettingTab {
 		try {
 			const backend = this.plugin.createBackend();
 			await backend.test();
-			notice.setMessage(t("notice.testOk"));
+			this.plugin.markDeviceUsed();
+			// The connection works; may this vault use the place its settings point to?
+			const problem = await this.plugin.locationProblem();
+			notice.setMessage(problem ? `Keyhole: ${problem}` : t("notice.testOk"));
 		} catch (err) {
 			notice.setMessage(t("notice.testFailed", { message: err instanceof Error ? err.message : t("error.unknown") }));
 		} finally {
 			window.setTimeout(() => notice.hide(), 6000);
 		}
 	}
+}
+
+/** What to tell after a key was pasted (settings and set-up guide). */
+export function keyEntryMessage(result: KeySetupResult | "invalid"): TextKey {
+	switch (result) {
+		case "ok":
+			return "notice.e2eKeyAdded";
+		case "invalid":
+			return "notice.e2eKeyInvalid";
+		case "other-key":
+			return "notice.e2eKeyOther";
+		case "unchecked":
+			return "notice.e2eUnchecked";
+		case "other-vault":
+			return "notice.e2eOtherVault";
+	}
+}
+
+/** What to tell after trying to make a key the vault's key (new or adopted). */
+function setupMessage(result: KeySetupResult | "taken", ok: TextKey): TextKey {
+	if (result === "ok") return ok;
+	if (result === "other-key" || result === "taken") return "notice.e2eTaken";
+	return result === "other-vault" ? "notice.e2eOtherVault" : "notice.e2eUnchecked";
+}
+
+/**
+ * "End-to-end encryption" in the settings and the set-up guide. A key this device has already is
+ * used (never replaced: files may depend on it). A new key is only created if the storage says
+ * this vault has none yet; if it already uses encryption (set up on a device whose settings did
+ * not arrive here), the existing key has to be entered instead. `done` runs when something may
+ * have changed.
+ */
+export async function turnOnEncryption(app: App, plugin: KeyholePlugin, done: () => void): Promise<void> {
+	const existing = plugin.vaultKey();
+	if (existing) {
+		const result = await plugin.setUpEncryption(existing);
+		new Notice(t(setupMessage(result, "notice.e2eAdopted")), 15000);
+		done();
+		return;
+	}
+	const state = await plugin.storageAllowsNewKey();
+	if (state !== "free") {
+		new Notice(t(setupMessage(state, "notice.e2eOn")), 15000);
+		done();
+		return;
+	}
+	new EncryptionSetupModal(app, async (key) => {
+		const result = await plugin.setUpEncryption(key);
+		new Notice(t(setupMessage(result, "notice.e2eOn")), result === "ok" ? 4000 : 15000);
+		done();
+	}).open();
 }
 
 /**

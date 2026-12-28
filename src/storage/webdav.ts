@@ -1,8 +1,11 @@
-import { encodeKeyPath, http, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
+import { encodeKeyPath, http, serverDate, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseDavList, parseKeyholeList } from "./listing";
 import { signKey } from "./keyhole-sign";
 import { isLocalHost } from "./s3";
 import { t } from "../i18n";
+
+/** How many folders a WebDAV listing asks for at once. */
+const LIST_PARALLEL = 4;
 
 export interface HttpStoreConfig {
 	/** Base URL; object keys are appended to it. */
@@ -112,26 +115,77 @@ export class HttpBackend implements StorageBackend {
 		const basePath = decodeURIComponent(new URL(this.base).pathname);
 		const out: StoredObject[] = [];
 		const queue = [prefix.replace(/[^/]*$/, "")];
-		while (queue.length) {
-			const folder = queue.shift() ?? "";
-			const res = await http(
-				{
-					url: this.base + encodeKeyPath(folder),
-					method: "PROPFIND",
-					headers: { Authorization: this.authHeader, Depth: "1", "Content-Type": "application/xml" },
-					body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>',
-				},
-				t("storage.listFailed"),
-			);
-			for (const entry of parseDavList(res.text)) {
-				if (!entry.path.startsWith(basePath)) continue;
-				const key = entry.path.slice(basePath.length).replace(/\/$/, "");
-				if (!key || key === folder.replace(/\/$/, "")) continue;
-				if (entry.collection) queue.push(`${key}/`);
-				else if (key.startsWith(prefix)) out.push({ key, size: entry.size, lastModified: entry.lastModified });
-			}
-		}
+		// A few folders at a time: one round trip per folder adds up on a phone.
+		const walk = async (): Promise<void> => {
+			for (let folder = queue.shift(); folder !== undefined; folder = queue.shift()) await this.listFolder(folder, prefix, basePath, queue, out);
+		};
+		// Workers stop when the queue is empty for a moment; others may still add folders to it.
+		while (queue.length) await Promise.all(Array.from({ length: Math.min(LIST_PARALLEL, queue.length) }, () => walk()));
 		return out;
+	}
+
+	/**
+	 * The folders directly below `prefix`: one PROPFIND (Depth 1) on WebDAV; on the Keyhole server,
+	 * whose listing has no folders, taken from one listing request.
+	 */
+	async listFolders(prefix: string): Promise<string[]> {
+		const folders = new Set<string>();
+		if (this.config.keyholeServer) {
+			for (const { key } of await this.list(prefix)) {
+				const slash = key.indexOf("/", prefix.length);
+				if (slash > prefix.length) folders.add(key.slice(0, slash + 1));
+			}
+			return [...folders];
+		}
+		const basePath = decodeURIComponent(new URL(this.base).pathname);
+		const res = await http(
+			{
+				url: this.base + encodeKeyPath(prefix),
+				method: "PROPFIND",
+				headers: { Authorization: this.authHeader, Depth: "1", "Content-Type": "application/xml" },
+				body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+			},
+			t("storage.listFailed"),
+		);
+		for (const entry of parseDavList(res.text)) {
+			if (!entry.collection || !entry.path.startsWith(basePath)) continue;
+			const key = entry.path.slice(basePath.length).replace(/\/$/, "");
+			if (key && `${key}/` !== prefix && `${key}/`.startsWith(prefix)) folders.add(`${key}/`);
+		}
+		return [...folders];
+	}
+
+	/** One PROPFIND (Depth 1): files under `prefix` go to `out`, subfolders that may hold some to `queue`. */
+	private async listFolder(folder: string, prefix: string, basePath: string, queue: string[], out: StoredObject[]): Promise<void> {
+		const res = await http(
+			{
+				url: this.base + encodeKeyPath(folder),
+				method: "PROPFIND",
+				headers: { Authorization: this.authHeader, Depth: "1", "Content-Type": "application/xml" },
+				body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>',
+			},
+			t("storage.listFailed"),
+		);
+		for (const entry of parseDavList(res.text)) {
+			if (!entry.path.startsWith(basePath)) continue;
+			const key = entry.path.slice(basePath.length).replace(/\/$/, "");
+			if (!key || key === folder.replace(/\/$/, "")) continue;
+			// Only folders that can hold keys under the prefix ("index/ab" skips index/cd…).
+			if (entry.collection) {
+				if (`${key}/`.startsWith(prefix) || prefix.startsWith(`${key}/`)) queue.push(`${key}/`);
+			} else if (key.startsWith(prefix)) out.push({ key, size: entry.size, lastModified: entry.lastModified });
+		}
+	}
+
+	/**
+	 * The storage's clock from the Date header of a cheap request: on the Keyhole server a
+	 * HEAD of a key that does not exist (answers 404 at once, takes no lock, lists nothing),
+	 * on WebDAV a PROPFIND of the base folder without its children.
+	 */
+	async serverTime(): Promise<number | null> {
+		return this.config.keyholeServer
+			? serverDate({ url: this.url("keyhole-time-probe"), method: "HEAD", headers: { Authorization: this.authHeader } })
+			: serverDate({ url: this.base, method: "PROPFIND", headers: { Authorization: this.authHeader, Depth: "0" } });
 	}
 
 	async delete(key: string): Promise<void> {

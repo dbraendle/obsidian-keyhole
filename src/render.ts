@@ -1,5 +1,5 @@
 import { loadPdfJs, setIcon } from "obsidian";
-import { displayName as fileName, parseUrl, typeName, UPLOADING_ALIAS, type KeyholeRef } from "./link";
+import { displayName as fileName, formatUrl, parseUrl, typeName, UPLOADING_ALIAS, withNameFromAlt, type KeyholeRef } from "./link";
 import { kindOf, type MediaKind } from "./mime";
 import type { Resolver } from "./resolver";
 import { t } from "./i18n";
@@ -95,14 +95,20 @@ export class Renderer {
 	}
 
 	processImage(img: HTMLImageElement): void {
-		const src = img.getAttribute("src");
-		const ref = parseUrl(src);
-		if (!ref || !src) return;
+		const raw = img.getAttribute("src");
+		const parsed = parseUrl(raw);
+		if (!parsed || !raw) return;
+		// Obsidian drops the "#name" of an embedded image's URL, and an encrypted file's type and
+		// name live only there; the alt text still carries them. The full URL is kept on the
+		// element, so the menu, the viewer and downloads see the name too.
+		const ref = withNameFromAlt(parsed, img.getAttribute("alt"));
+		const src = ref === parsed ? raw : formatUrl(ref);
 		img.dataset.keyholeSrc = src;
 		img.addClass("keyhole-target");
 
+		// A placeholder from before 0.12 whose upload never finished (the app was closed meanwhile).
 		if (ref.alias === UPLOADING_ALIAS) {
-			this.showStatus(img, ref, "uploading", t("render.uploading"));
+			this.showStatus(img, ref, "unfinished", t("render.unfinished"));
 			return;
 		}
 		if (ref.alias !== this.storeAlias) {
@@ -164,12 +170,12 @@ export class Renderer {
 		return el;
 	}
 
-	private showStatus(img: HTMLImageElement, ref: KeyholeRef, state: "uploading" | "error", text: string): void {
+	private showStatus(img: HTMLImageElement, ref: KeyholeRef, state: "unfinished" | "error", text: string): void {
 		const el = this.container(img, ref, `keyhole-status-${state}`);
 		if (!el) return;
 		el.addClass("keyhole-status");
-		setIcon(el.createSpan({ cls: "keyhole-status-icon" }), state === "uploading" ? "upload-cloud" : "alert-triangle");
-		el.createSpan({ text: state === "uploading" ? `${img.alt || t("render.file")} – ${text}` : `${fileName(ref)}: ${text}` });
+		setIcon(el.createSpan({ cls: "keyhole-status-icon" }), state === "unfinished" ? "cloud-off" : "alert-triangle");
+		el.createSpan({ text: state === "unfinished" ? `${img.alt || t("render.file")} – ${text}` : `${fileName(ref)}: ${text}` });
 		if (state === "error") this.onError(text);
 	}
 
@@ -207,6 +213,18 @@ export class Renderer {
 				media.setAttr("playsinline", "");
 				if (width) media.setAttr("width", width);
 			}
+			// If the player cannot load the URL (an in-memory URL can die on phones while the app is in
+			// the background), drop the in-memory copy and try once more from the offline copy, a
+			// stream or a download.
+			media.addEventListener("error", () => {
+				if (media.dataset.keyholeRetried) return;
+				media.dataset.keyholeRetried = "1";
+				this.resolver.forgetInMemory(ref);
+				void this.resolver
+					.mediaUrl(ref)
+					.then((url) => media.setAttr("src", url))
+					.catch((err) => this.replaceWithError(el, ref, err));
+			});
 			this.resolver
 				.mediaUrl(ref)
 				.then((url) => media.setAttr("src", url))
@@ -219,6 +237,8 @@ export class Renderer {
 	}
 
 	private renderFileCard(el: HTMLElement, ref: KeyholeRef, label: string): void {
+		// Nothing is loaded for a card, but the note shows the file: a mark for deletion is taken back.
+		this.resolver.shown(ref);
 		setIcon(el.createSpan({ cls: "keyhole-file-icon" }), "file");
 		el.createSpan({ cls: "keyhole-file-name", text: label });
 		const button = el.createEl("button", { text: t("render.download") });

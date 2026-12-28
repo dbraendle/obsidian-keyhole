@@ -114,6 +114,20 @@ export async function objectId(vaultKey: Uint8Array<ArrayBuffer>, plaintextSha25
 	return toHex(await hmac(await nameKey(vaultKey), plaintextSha256Hex)).slice(0, 32);
 }
 
+/**
+ * Name of the dedup pointer for an encrypted file's content (see src/dedup.ts). Keyed like
+ * objectId, so the storage cannot tell which content a pointer stands for or test a guess.
+ * The message is domain-separated from objectId's (a bare hex hash).
+ */
+export async function indexId(vaultKey: Uint8Array<ArrayBuffer>, contentIdHex: string): Promise<string> {
+	return toHex(await hmac(await nameKey(vaultKey), `keyhole-index-v1 id\n${contentIdHex}`)).slice(0, 32);
+}
+
+/** Authenticates where an encrypted pointer leads, so the storage cannot point new links at another file. */
+export async function indexMac(vaultKey: Uint8Array<ArrayBuffer>, pointerId: string, targetKey: string): Promise<string> {
+	return toHex(await hmac(await nameKey(vaultKey), `keyhole-index-v1 mac\n${pointerId}\n${targetKey}`));
+}
+
 function nonce(index: number, last: boolean): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(12);
 	// 11 bytes of big-endian counter; a file never has more than 2^53 chunks.

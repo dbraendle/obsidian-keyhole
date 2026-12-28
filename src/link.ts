@@ -11,6 +11,11 @@
  */
 
 export const SCHEME = "keyhole:";
+/**
+ * Alias of the placeholder (`keyhole://uploading/<id>`) that Keyhole wrote while uploading
+ * before 0.12. Keyhole no longer writes it (files go into the vault first, see attach.ts), but
+ * notes may still hold one whose upload never finished; it renders as such.
+ */
 export const UPLOADING_ALIAS = "uploading";
 
 export interface KeyholeRef {
@@ -86,6 +91,40 @@ export function parseUrl(url: string | null | undefined): KeyholeRef | null {
 	return { alias, key };
 }
 
+// The alias and the longest run of characters a key can contain (plus %-escapes); whatever
+// surrounds a URL in text (Markdown emphasis, CSV separators, quotes) ends it.
+const LOOSE_URL_RE = /keyhole:\/\/[a-z0-9-]+\/[A-Za-z0-9._/%-]+/gi;
+
+/**
+ * Every key a text links to, in any form: Markdown links, bare URLs in sentences, canvas
+ * text, JSON (escaped slashes), HTML. Generous on purpose: it decides what may be deleted
+ * for good, so a URL followed by a full stop counts both with and without it.
+ */
+export function keysLinkedIn(text: string): string[] {
+	const out = new Set<string>();
+	for (const m of text.replace(/\\\//g, "/").matchAll(LOOSE_URL_RE)) {
+		// Emphasis and sentence ends can stick to the end (`_url_`, `url.`): try without them too.
+		for (const candidate of [m[0], m[0].replace(/[._-]+$/, ""), m[0].replace(/[._/-]+$/, "")]) {
+			const ref = parseUrl(candidate);
+			if (ref) out.add(ref.key);
+		}
+	}
+	return [...out];
+}
+
+/**
+ * An encrypted file's name, taken from the alt text of its embed when the URL lost its "#name"
+ * (Obsidian drops the fragment of an embedded image's URL). Keyhole writes the same name into
+ * both. Returns the ref unchanged if it has a name, is not encrypted, or the alt gives none.
+ */
+export function withNameFromAlt(ref: KeyholeRef, alt: string | null): KeyholeRef {
+	if (ref.name || !isEncryptedKey(ref.key)) return ref;
+	// A size suffix ("name|300") is not part of the name.
+	const base = (alt ?? "").split("|")[0]?.trim() ?? "";
+	const name = base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9_]+/, "").slice(0, 200);
+	return NAME_RE.test(name) && extensionOf(name) ? { ...ref, name } : ref;
+}
+
 /** Lower-case extension without the dot, or "" if there is none. */
 export function extensionOf(name: string): string {
 	const base = name.split("/").pop() ?? "";
@@ -119,9 +158,9 @@ export interface KeyParts {
 }
 
 /**
- * Object keys are content-addressed: `{prefix}{yyyy}/{mm}/{hash16}-{name}`.
- * The same file always maps to the same key, so caches never go stale
- * and uploading a file twice stores it once.
+ * Object keys are content-addressed: `{prefix}{yyyy}/{mm}/{hash16}-{name}`, with the hash of
+ * the bytes that go up. One key always holds one content, so a key is never overwritten with
+ * different bytes. Across months, names and devices the pointers in dedup.ts find a file.
  */
 export function buildKey(parts: KeyParts): string {
 	const yyyy = String(parts.date.getUTCFullYear());

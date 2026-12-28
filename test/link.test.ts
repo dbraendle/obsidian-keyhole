@@ -110,3 +110,52 @@ describe("encrypted files", () => {
 		expect(links[0]?.size).toBe("300");
 	});
 });
+
+describe("keysLinkedIn (decides what may be deleted for good)", () => {
+	const K = "2026/11/0123456789abcdef-photo.jpg";
+	it("finds a link in any surrounding", async () => {
+		const { keysLinkedIn } = await import("../src/link");
+		for (const text of [
+			`![p](keyhole://main/${K})`,
+			`See keyhole://main/${K}.`,
+			`a;keyhole://main/${K};b`,
+			`a,keyhole://main/${K},b`,
+			`**keyhole://main/${K}**`,
+			`*keyhole://main/${K}*`,
+			`_keyhole://main/${K}_`,
+			`~~keyhole://main/${K}~~`,
+			`==keyhole://main/${K}==`,
+			`{keyhole://main/${K}}`,
+			`„keyhole://main/${K}“`,
+			`keyhole://main/${K}…`,
+			`<img src="keyhole://main/${K}&amp;x">`,
+			`{"text":"keyhole:\\/\\/main\\/2026\\/11\\/0123456789abcdef-photo.jpg\\nnext"}`,
+			`file: keyhole://other-name/${K}\n`,
+		]) {
+			expect(keysLinkedIn(text), text).toContain(K);
+		}
+	});
+});
+
+describe("secret fields", () => {
+	it("read the field itself and spot an encryption key pasted as a storage secret", async () => {
+		const { fieldValue, looksLikeVaultKey } = await import("../src/secrets");
+		expect(fieldValue({ value: "  abc  " } as HTMLInputElement)).toBe("abc");
+		expect(fieldValue(null)).toBe("");
+		expect(looksLikeVaultKey(" keyhole-key-v1:AAAA")).toBe(true);
+		expect(looksLikeVaultKey("wJalrXUtnFEMI/K7MDENG")).toBe(false);
+	});
+});
+
+describe("names of encrypted embeds (Obsidian drops the #name of an image URL)", () => {
+	it("takes the name from the alt text, only for encrypted keys without a name", async () => {
+		const { withNameFromAlt } = await import("../src/link");
+		const key = "notes/2026/12/17da17e806eee2cb759f671b8bbb1ff7.khe";
+		expect(withNameFromAlt({ alias: "main", key }, "Pasted image 20261211212447.jpg").name).toBe("Pasted-image-20261211212447.jpg");
+		expect(withNameFromAlt({ alias: "main", key }, "Foto.png|300").name).toBe("Foto.png");
+		expect(withNameFromAlt({ alias: "main", key, name: "x.pdf" }, "y.jpg").name).toBe("x.pdf");
+		expect(withNameFromAlt({ alias: "main", key }, "").name).toBeUndefined();
+		expect(withNameFromAlt({ alias: "main", key }, "no extension").name).toBeUndefined();
+		expect(withNameFromAlt({ alias: "main", key: "2026/11/0123456789abcdef-a.jpg" }, "b.png").name).toBeUndefined();
+	});
+});

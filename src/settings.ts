@@ -11,9 +11,16 @@ export type UploadScope = "all" | "media" | "images";
  * (app.secretStorage).
  */
 export interface KeyholeSettings {
+	/**
+	 * Random id of this vault, created once; it names the vault's keychain entries
+	 * (see keychain.ts). Not a secret.
+	 */
+	vaultId: string;
 	storageType: StorageType;
 	alias: string;
 	keyPrefix: string;
+	/** Link a file that is in the storage already instead of uploading it again (see src/dedup.ts). */
+	dedupUploads: boolean;
 
 	s3Endpoint: string;
 	s3Region: string;
@@ -51,7 +58,9 @@ export interface KeyholeSettings {
 	suggestMove: boolean;
 	limitEditHeight: boolean;
 	editMaxHeightPercent: number;
-	fallbackToLocal: boolean;
+
+	/** "Delete marked files" deletes files marked at least this many days ago; never fewer than MIN_MARK_DAYS. */
+	deleteMarkedDays: number;
 
 	/** Encrypt new uploads. Reading encrypted files only needs the key on the device. */
 	e2eEnabled: boolean;
@@ -71,9 +80,14 @@ export function kindsForScope(scope: UploadScope): Pick<KeyholeSettings, "upload
 }
 
 export const DEFAULT_SETTINGS: KeyholeSettings = {
+	vaultId: "",
 	storageType: "s3",
 	alias: "main",
 	keyPrefix: "",
+	// Off in 0.12: Keyhole 0.11 and older do not know the pointers, and their clean-up deletes
+	// for good, so a file linked again this way could be offered there. Turn on once every
+	// device runs 0.12 or later.
+	dedupUploads: false,
 
 	s3Endpoint: "",
 	s3Region: "auto",
@@ -96,7 +110,7 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	optimizeImages: true,
 	imageMaxEdge: 2560,
 	imageQuality: 85,
-	imageMetadata: "strip",
+	imageMetadata: "keep",
 	toolbarPrompted: false,
 	setupDone: false,
 	toolbarReplacesAttach: false,
@@ -104,7 +118,8 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	suggestMove: true,
 	limitEditHeight: true,
 	editMaxHeightPercent: 50,
-	fallbackToLocal: true,
+
+	deleteMarkedDays: 30,
 
 	e2eEnabled: false,
 	e2eFingerprint: "",

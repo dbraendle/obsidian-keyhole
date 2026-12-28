@@ -1,14 +1,17 @@
-import { Menu, Modal, Notice, Setting, TFile, type App } from "obsidian";
+import { Menu, Modal, Notice, Setting, TFile, type App, type TAbstractFile } from "obsidian";
 import { t } from "./i18n";
-import { displayName, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
+import { displayName, keysLinkedIn, findLinks, formatUrl, isEncryptedKey, isUploadKey, markdownEmbed, normalizePrefix, parseUrl, typeName, type KeyholeRef } from "./link";
 import { findUrls, formatBytes, rewriteUrls } from "./migrate-rules";
 import { mimeOf } from "./mime";
 import type { Uploader } from "./upload";
+import { runLimited } from "./upload-rules";
 import { kindOf } from "./mime";
 import { messageOf, type Renderer } from "./render";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
 import { TEST_KEY, type StorageBackend, type StoredObject } from "./storage/backend";
+import { danglingPointers, recentlyUsedKeys } from "./dedup";
+import { listMarks, mark, markState, marksIn, MIN_MARK_DAYS, NotAnUploadError, oldMarks, unmark, type Mark, type MarkKeeper } from "./marks";
 
 export interface FilesContext {
 	app: App;
@@ -19,10 +22,42 @@ export interface FilesContext {
 	uploader: Uploader;
 	/** Encryption is on and this device has the vault's key. */
 	canEncrypt: () => boolean;
+	/** Takes back marks of files in use; told to forget its list when marks change here. */
+	keeper: MarkKeeper;
 }
 
 /** Files uploaded more recently than this are never offered for clean-up: other devices may not have synced the notes that use them yet. */
 export const CLEANUP_GRACE_DAYS = 7;
+
+/** Uploads (and reuses) after this time are within the grace period. */
+export function graceCutoff(now: number): number {
+	return now - CLEANUP_GRACE_DAYS * 24 * 3600 * 1000;
+}
+
+/**
+ * Files that cannot hold Keyhole links as text. Everything else in the vault is read when
+ * deciding what may be removed (notes, canvases, CSV, YAML, code, logs …): it is safer to
+ * read a file too many than to miss a link.
+ */
+const BINARY_EXTENSIONS = new Set([
+	"png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "heif", "bmp", "tif", "tiff", "ico",
+	"mp3", "m4a", "wav", "ogg", "opus", "flac", "aac", "mp4", "m4v", "mov", "webm", "mkv", "avi",
+	"pdf", "zip", "gz", "tgz", "tar", "7z", "rar", "dmg", "exe", "woff", "woff2", "ttf", "otf",
+	"sqlite", "db", "bin", "psd", "docx", "xlsx", "pptx", "odt", "ods", "odp", "khe",
+	"m4b", "aiff", "aif", "wma", "mpg", "mpeg", "3gp", "wmv", "flv", "iso", "img", "apk", "ipa", "jar",
+]);
+/**
+ * Whether a vault file may hold Keyhole links as text: everything except known media and
+ * archive formats, whatever its size. A filter that skips a file can lose the file it links
+ * (it happened with size limits), so reading too much is the price, not missing a link.
+ */
+function mayLink(file: { extension: string }): boolean {
+	return !BINARY_EXTENSIONS.has(file.extension.toLowerCase());
+}
+
+const DAY_MS = 24 * 3600 * 1000;
+/** How many marked files "Delete marked files" handles at a time. */
+const DELETE_CONCURRENCY = 4;
 
 /** Everything you can do with a single Keyhole file: open, copy, download, bring back, delete – plus note- and vault-wide actions. */
 export class FileActions {
@@ -163,13 +198,14 @@ export class FileActions {
 
 	private async confirmDelete(ref: KeyholeRef, note: TFile): Promise<void> {
 		const others = await this.usedIn(ref, note);
-		const text =
-			t("files.delete.text", { name: displayName(ref) }) +
-			(others.length ? ` ${t("files.delete.others", { count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })}` : "");
-		new ConfirmModal(this.ctx.app, t("files.delete.title"), text, t("files.delete.confirm"), async () => {
+		// Other notes here still use it: only this link goes, the file stays unmarked.
+		const text = others.length
+			? t("files.delete.others", { name: displayName(ref), count: others.length, notes: others.slice(0, 3).map((f) => f.basename).join(", ") })
+			: t("files.delete.text", { name: displayName(ref) });
+		new ConfirmModal(this.ctx.app, t("files.delete.title"), text, t(others.length ? "files.delete.linkOnly" : "files.delete.confirm"), async () => {
 			try {
-				await this.ctx.backend().delete(ref.key);
-				await this.ctx.resolver.invalidate(ref);
+				// The link goes first: shown again with the link still in it, the file would count
+				// as in use and its mark would be taken back at once.
 				await this.ctx.app.vault.process(note, (current) => {
 					let out = current;
 					for (const l of findLinks(current).reverse()) {
@@ -177,27 +213,232 @@ export class FileActions {
 					}
 					return out;
 				});
-				new Notice(t("files.deleted", { name: displayName(ref) }));
+				if (others.length) {
+					new Notice(t("files.linkRemoved", { name: displayName(ref) }));
+					return;
+				}
+				await this.markForDeletion(ref.key);
+				new Notice(t("files.marked", { name: displayName(ref) }));
 			} catch (err) {
 				new Notice(t("notice.error", { message: messageOf(err) }));
 			}
 		}, true).open();
 	}
 
+	/**
+	 * Marks a file for deletion (see marks.ts). Nothing is deleted or moved: the file stays where
+	 * it is until "Delete marked files" deletes it, at least MIN_MARK_DAYS later.
+	 */
+	async markForDeletion(key: string, backend: StorageBackend = this.ctx.backend()): Promise<void> {
+		try {
+			await mark(backend, key);
+			// Shown here before: that no longer speaks against the mark (see MarkKeeper).
+			this.ctx.keeper.markedHere(key);
+		} catch (err) {
+			if (err instanceof NotAnUploadError) throw new Error(t("marks.notUpload"), { cause: err });
+			throw err;
+		} finally {
+			this.ctx.keeper.forget();
+		}
+	}
+
+	/**
+	 * Deletes the files whose mark is at least `days` old (never fewer than MIN_MARK_DAYS), by
+	 * the storage's clock; without one it refuses. `only` limits it to the marks the user
+	 * confirmed; `backend` and `prefix` are the ones they were listed from (a settings change
+	 * meanwhile must not point the deletion at another storage). A file a note in this vault
+	 * links is not deleted: its mark is taken back. Each mark is read once more right before its
+	 * file is deleted, so one taken back meanwhile by another device spares the file, also one
+	 * written over with a kept mark by a device that may not delete (removed here). A mark in a
+	 * later format than this version reads leaves its file alone (see marks.ts). Notes that
+	 * sync in or change while this runs are read too, and protect their files from then on.
+	 * A few files are handled at a time; `progress` hears of each one done. Failures are
+	 * collected, not thrown.
+	 */
+	async deleteMarked(
+		days: number,
+		only?: Set<string>,
+		backend: StorageBackend = this.ctx.backend(),
+		prefix: string = normalizePrefix(this.ctx.settings().keyPrefix),
+		progress?: (done: number, count: number) => void,
+	): Promise<{ deleted: number; kept: number; failed: string[] }> {
+		const failed: string[] = [];
+		let deleted = 0;
+		let kept = 0;
+		const now = await storageNow(backend);
+		const due = oldMarks(await listMarks(backend, prefix), now, days).filter((m) => !only || only.has(m.markKey));
+		if (due.length) {
+			// Watching starts before the notes are read, so no note slips through in between.
+			const watch = this.watchLinks();
+			try {
+				const referenced = await this.referencedKeys();
+				/** A note here links the file, also one that arrived a moment ago. Null: stop, a note could not be read. */
+				const linked = async (key: string): Promise<boolean | null> => {
+					await watch.settle();
+					if (watch.error() !== null) return null;
+					return referenced.has(key) || watch.keys.has(key);
+				};
+				let done = 0;
+				let stopped = false;
+				await runLimited(due, DELETE_CONCURRENCY, async (m) => {
+					if (stopped) return;
+					try {
+						// Asked again after reading the mark: a note may have arrived meanwhile.
+						let use = await linked(m.key);
+						if (use === false) {
+							const state = await markState(backend, m.markKey);
+							if (state === "kept") {
+								// Taken back by a device that may not delete: tidy up its kept mark.
+								await deleteOrGone(backend, m.markKey).catch(() => undefined);
+								return;
+							}
+							if (state === "none") return;
+							if (state === "newer") {
+								// Written by a later version in a format this one cannot read: its file stays.
+								failed.push(`${m.key} (${t("marks.newerFormat")})`);
+								return;
+							}
+							use = await linked(m.key);
+						}
+						if (use === null) {
+							if (!stopped) failed.push(t("marks.stopped", { error: watch.error() ?? "" }));
+							stopped = true;
+							return;
+						}
+						if (use) {
+							await unmark(backend, m.key);
+							kept++;
+							return;
+						}
+						await deleteOrGone(backend, m.key);
+						await deleteOrGone(backend, m.markKey);
+						deleted++;
+					} catch (err) {
+						failed.push(`${m.key} (${messageOf(err)})`);
+					} finally {
+						progress?.(++done, due.length);
+					}
+				});
+			} finally {
+				watch.stop();
+			}
+		}
+		// Pointers whose file no longer exists, judged from a fresh listing. Only pointers older
+		// than a day: a fresh one may belong to an upload the listing caught half. Removing a
+		// pointer costs at worst a later upload its shortcut.
+		const fresh = await listOrNothing(backend, prefix);
+		const dayAgo = now - DAY_MS;
+		const settled = new Set(fresh.filter((o) => o.lastModified > 0 && o.lastModified < dayAgo).map((o) => o.key));
+		for (const key of danglingPointers(fresh, prefix).filter((k) => settled.has(k))) {
+			try {
+				await deleteOrGone(backend, key);
+			} catch {
+				failed.push(`${key} (${t("marks.pointerLeft")})`);
+			}
+		}
+		this.ctx.keeper.forget();
+		return { deleted, kept, failed };
+	}
+
+	/** "Delete marked files": shows what would go and asks before deleting anything. */
+	async confirmDeleteMarked(): Promise<void> {
+		const days = Math.max(MIN_MARK_DAYS, this.ctx.settings().deleteMarkedDays);
+		// The storage and prefix this dialog lists; the deletion goes to exactly these.
+		const backend = this.ctx.backend();
+		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+		let due: Mark[];
+		let sizes: Map<string, number>;
+		try {
+			const objects = await listOrNothing(backend, prefix);
+			due = oldMarks(marksIn(objects, prefix), await storageNow(backend), days);
+			sizes = new Map(objects.map((o) => [o.key, o.size]));
+		} catch (err) {
+			new Notice(t("notice.error", { message: messageOf(err) }));
+			return;
+		}
+		if (!due.length) {
+			// Nothing to delete, but pointers whose file is gone are still swept.
+			await this.deleteMarked(days, new Set(), backend, prefix).catch(() => undefined);
+			new Notice(t("marks.nothingOld", { days }));
+			return;
+		}
+		// Exactly what the dialog announces: a mark that grows old enough meanwhile waits.
+		const confirmed = new Set(due.map((m) => m.markKey));
+		const size = formatBytes(due.reduce((sum, m) => sum + (sizes.get(m.key) ?? 0), 0));
+		const names = due.map((m) => m.key.slice(prefix.length)).sort();
+		new ConfirmModal(this.ctx.app, t("marks.confirm.title"), t("marks.confirm.text", { count: due.length, size, days }), t("marks.confirm"), async () => {
+			// Settings changed while the dialog was open (a sync, another storage): start over.
+			if (this.ctx.backend() !== backend || normalizePrefix(this.ctx.settings().keyPrefix) !== prefix) {
+				new Notice(t("marks.settingsChanged"));
+				return;
+			}
+			const notice = new Notice(t("marks.deleting"), 0);
+			try {
+				const result = await this.deleteMarked(days, confirmed, backend, prefix, (done, count) =>
+					notice.setMessage(t("marks.deletingProgress", { done, count })),
+				);
+				notice.setMessage(
+					t("marks.done", { deleted: result.deleted, kept: result.kept }) +
+						(result.failed.length ? ` ${t("move.failed", { list: result.failed.join(", ") })}` : ""),
+				);
+			} catch (err) {
+				notice.setMessage(t("notice.error", { message: messageOf(err) }));
+			}
+			window.setTimeout(() => notice.hide(), 10000);
+		}, true, names).open();
+	}
+
 	/** Collects the keys all notes and canvases in this vault refer to. */
 	async referencedKeys(): Promise<Set<string>> {
 		const { vault } = this.ctx.app;
-		const alias = this.ctx.settings().alias;
 		const keys = new Set<string>();
-		const files = vault.getFiles().filter((f) => f.extension === "md" || f.extension === "canvas");
+		// Generous on purpose: this decides what may be removed. Any storage name counts (a link
+		// written before the name was changed still means this file), and so do text formats
+		// besides notes and canvases.
+		const files = vault.getFiles().filter((f) => mayLink(f));
 		for (const file of files) {
-			const text = await vault.cachedRead(file);
-			for (const m of text.matchAll(/keyhole:\/\/[a-z0-9-]+\/[^\s)\]"'<>]+/gi)) {
-				const ref = parseUrl(m[0]);
-				if (ref && ref.alias === alias) keys.add(ref.key);
-			}
+			for (const key of keysLinkedIn(await vault.cachedRead(file))) keys.add(key);
 		}
 		return keys;
+	}
+
+	/**
+	 * Collects the keys of notes that arrive, change or are renamed from now on (a sync while
+	 * files are deleted), read by the same rules as `referencedKeys`. `settle` waits for the
+	 * notes still being read; `error` tells if one could not be read (a note deleted meanwhile
+	 * does not count). Always call `stop`.
+	 */
+	private watchLinks(): { keys: Set<string>; settle: () => Promise<void>; error: () => string | null; stop: () => void } {
+		const { vault } = this.ctx.app;
+		const keys = new Set<string>();
+		const reading = new Set<Promise<void>>();
+		let error: string | null = null;
+		const read = (file: TAbstractFile): void => {
+			if (!(file instanceof TFile) || !mayLink(file)) return;
+			const job: Promise<void> = vault
+				.read(file)
+				.then(
+					(text) => {
+						for (const key of keysLinkedIn(text)) keys.add(key);
+					},
+					(err: unknown) => {
+						if (vault.getAbstractFileByPath(file.path)) error ??= messageOf(err);
+					},
+				)
+				.finally(() => reading.delete(job));
+			reading.add(job);
+		};
+		const refs = [vault.on("create", read), vault.on("modify", read), vault.on("rename", (file) => read(file))];
+		return {
+			keys,
+			settle: async () => {
+				while (reading.size) await Promise.all([...reading]);
+			},
+			error: () => error,
+			stop: () => {
+				for (const ref of refs) vault.offref(ref);
+			},
+		};
 	}
 
 	cleanup(): void {
@@ -309,11 +550,13 @@ export function findOrphans(
 	now: number,
 	includeRecent: boolean,
 	prefix = "",
+	recentlyUsed: Set<string> = new Set(),
 ): StoredObject[] {
-	const cutoff = now - CLEANUP_GRACE_DAYS * 24 * 3600 * 1000;
+	const cutoff = graceCutoff(now);
 	return objects
 		.filter((o) => o.key !== TEST_KEY && isUploadKey(o.key, prefix) && !referenced.has(o.key))
-		.filter((o) => includeRecent || (o.lastModified > 0 && o.lastModified < cutoff))
+		// Linked again recently (see dedup.ts) counts as new: that note may not have synced yet.
+		.filter((o) => includeRecent || (o.lastModified > 0 && o.lastModified < cutoff && !recentlyUsed.has(o.key)))
 		.sort((a, b) => b.size - a.size);
 }
 
@@ -371,6 +614,8 @@ export class ConfirmModal extends Modal {
 		private readonly confirmText: string,
 		private readonly onConfirm: () => void | Promise<void>,
 		private readonly danger = false,
+		/** Shown as a scrollable list below the text, e.g. the files about to be deleted. */
+		private readonly items: string[] = [],
 	) {
 		super(app);
 	}
@@ -378,6 +623,10 @@ export class ConfirmModal extends Modal {
 	onOpen(): void {
 		this.setTitle(this.heading);
 		this.contentEl.createEl("p", { text: this.text });
+		if (this.items.length) {
+			const list = this.contentEl.createEl("ul", { cls: "keyhole-confirm-list" });
+			for (const item of this.items) list.createEl("li", { text: item });
+		}
 		new Setting(this.contentEl)
 			.addButton((b) => b.setButtonText(t("common.cancel")).onClick(() => this.close()))
 			.addButton((b) => {
@@ -397,7 +646,12 @@ export class ConfirmModal extends Modal {
 
 class CleanupModal extends Modal {
 	private objects: StoredObject[] = [];
+	/** Files marked for deletion already (they are not offered again). */
+	private marked = new Set<string>();
+	/** The storage the list was read from; marks go there only. */
+	private listedFrom: StorageBackend | null = null;
 	private referenced = new Set<string>();
+	private recentlyUsed = new Set<string>();
 	private includeRecent = false;
 	private readonly selected = new Set<string>();
 
@@ -419,10 +673,21 @@ class CleanupModal extends Modal {
 	private async load(): Promise<void> {
 		try {
 			const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+			this.listedFrom = this.ctx.backend();
 			[this.objects, this.referenced] = await Promise.all([
-				this.ctx.backend().list(prefix),
+				this.listedFrom.list(prefix),
 				this.actions.referencedKeys(),
 			]);
+			try {
+				this.recentlyUsed = await recentlyUsedKeys(this.listedFrom, this.objects, prefix, graceCutoff(Date.now()));
+			} catch (err) {
+				throw new Error(t("cleanup.indexUnreadable", { error: messageOf(err) }), { cause: err });
+			}
+			this.marked = new Set(marksIn(this.objects, prefix).map((m) => m.key));
+			// Marked elsewhere but linked here: needed after all, take the marks back.
+			for (const key of [...this.marked].filter((k) => this.referenced.has(k))) {
+				if (await unmark(this.listedFrom, key).catch(() => false)) this.marked.delete(key);
+			}
 			this.render();
 		} catch (err) {
 			this.contentEl.empty();
@@ -434,18 +699,18 @@ class CleanupModal extends Modal {
 		const { contentEl } = this;
 		contentEl.empty();
 		const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
-		const orphans = findOrphans(this.objects, this.referenced, Date.now(), this.includeRecent, prefix);
+		const orphans = findOrphans(this.objects, this.referenced, Date.now(), this.includeRecent, prefix, this.recentlyUsed).filter((o) => !this.marked.has(o.key));
 		for (const key of [...this.selected]) if (!orphans.some((o) => o.key === key)) this.selected.delete(key);
 
 		contentEl.createEl("p", {
 			text: t("cleanup.summary", {
 				total: this.objects.filter((o) => isUploadKey(o.key, prefix)).length,
 				used: this.objects.filter((o) => this.referenced.has(o.key)).length,
-				orphans: findOrphans(this.objects, this.referenced, Date.now(), true, prefix).length,
+				orphans: findOrphans(this.objects, this.referenced, Date.now(), true, prefix).filter((o) => !this.marked.has(o.key)).length,
 			}),
 		});
-		const note = contentEl.createEl("p", { cls: "setting-item-description", text: t("cleanup.explain", { days: CLEANUP_GRACE_DAYS }) });
-		if (!prefix) note.appendText(` ${t("cleanup.noPrefix")}`);
+		contentEl.createEl("p", { cls: "setting-item-description", text: t("cleanup.explain", { days: CLEANUP_GRACE_DAYS }) });
+		this.renderMarked(contentEl);
 
 		new Setting(contentEl).setName(t("cleanup.includeRecent", { days: CLEANUP_GRACE_DAYS })).addToggle((tg) =>
 			tg.setValue(this.includeRecent).onChange((v) => {
@@ -455,7 +720,7 @@ class CleanupModal extends Modal {
 		);
 
 		if (!orphans.length) {
-			const recent = this.includeRecent ? 0 : findOrphans(this.objects, this.referenced, Date.now(), true, prefix).length;
+			const recent = this.includeRecent ? 0 : findOrphans(this.objects, this.referenced, Date.now(), true, prefix, this.recentlyUsed).filter((o) => !this.marked.has(o.key)).length;
 			contentEl.createEl("p", {
 				text: recent ? t("cleanup.onlyRecent", { count: recent, days: CLEANUP_GRACE_DAYS }) : t("cleanup.nothing"),
 			});
@@ -495,40 +760,104 @@ class CleanupModal extends Modal {
 
 	private deleteButton: HTMLButtonElement | null = null;
 
+	/** One line about the files marked for deletion, with a way to delete the old ones. */
+	private renderMarked(contentEl: HTMLElement): void {
+		if (!this.marked.size) return;
+		const size = formatBytes(this.objects.filter((o) => this.marked.has(o.key)).reduce((sum, o) => sum + o.size, 0));
+		new Setting(contentEl)
+			.setName(t("marks.summary", { count: this.marked.size, size }))
+			.setDesc(t("marks.summary.desc", { days: Math.max(MIN_MARK_DAYS, this.ctx.settings().deleteMarkedDays) }))
+			.addButton((b) =>
+				b.setButtonText(t("settings.marks.delete")).onClick(() => {
+					this.close();
+					void this.actions.confirmDeleteMarked();
+				}),
+			);
+	}
+
 	private updateButton(): void {
 		if (!this.deleteButton) return;
 		const bytes = this.objects.filter((o) => this.selected.has(o.key)).reduce((s, o) => s + o.size, 0);
-		this.deleteButton.setText(t("cleanup.delete", { count: this.selected.size, size: formatBytes(bytes) }));
+		this.deleteButton.setText(t("cleanup.mark", { count: this.selected.size, size: formatBytes(bytes) }));
 		this.deleteButton.disabled = this.selected.size === 0;
 	}
 
 	private async deleteSelected(): Promise<void> {
 		const keys = [...this.selected];
 		if (!keys.length) return;
-		new ConfirmModal(this.app, t("cleanup.confirm.title"), t("cleanup.confirm.text", { count: keys.length }), t("files.delete.confirm"), async () => {
-			const notice = new Notice(t("cleanup.deleting", { count: keys.length }), 0);
-			let deleted = 0;
+		const days = Math.max(MIN_MARK_DAYS, this.ctx.settings().deleteMarkedDays);
+		new ConfirmModal(this.app, t("cleanup.confirm.title"), t("cleanup.confirm.text", { count: keys.length, days }), t("cleanup.confirm"), async () => {
+			// Settings changed while the dialog was open (a sync, another storage): start over.
+			const backend = this.ctx.backend();
+			if (backend !== this.listedFrom) {
+				new Notice(t("marks.settingsChanged"));
+				this.close();
+				return;
+			}
+			const notice = new Notice(t("cleanup.marking", { count: keys.length }), 0);
+			let marked = 0;
 			const failed: string[] = [];
-			const failedKeys = new Set<string>();
+			// The dialog may have been open for a while: ask the storage and the notes again and
+			// only mark what is still unused and old enough now. (A file marked by mistake is
+			// harmless: it stays in place, and showing it anywhere takes the mark back.)
+			const prefix = normalizePrefix(this.ctx.settings().keyPrefix);
+			let still: Set<string>;
+			try {
+				const [objects, referenced] = await Promise.all([backend.list(prefix), this.actions.referencedKeys()]);
+				const recentlyUsed = await recentlyUsedKeys(backend, objects, prefix, graceCutoff(Date.now()));
+				still = new Set(findOrphans(objects, referenced, Date.now(), this.includeRecent, prefix, recentlyUsed).map((o) => o.key));
+			} catch (err) {
+				notice.setMessage(t("notice.error", { message: messageOf(err) }));
+				window.setTimeout(() => notice.hide(), 8000);
+				return;
+			}
 			for (const key of keys) {
+				if (!still.has(key)) continue;
 				try {
-					await this.ctx.backend().delete(key);
-					await this.ctx.resolver.invalidate({ alias: this.ctx.settings().alias, key });
-					deleted++;
+					await this.actions.markForDeletion(key, backend);
+					marked++;
 				} catch (err) {
 					failed.push(`${key} (${messageOf(err)})`);
-					failedKeys.add(key);
 				}
 			}
-			notice.setMessage(t("cleanup.done", { count: deleted }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
+			notice.setMessage(t("cleanup.marked", { count: marked }) + (failed.length ? ` ${t("move.failed", { list: failed.join(", ") })}` : ""));
 			window.setTimeout(() => notice.hide(), 8000);
-			this.objects = this.objects.filter((o) => !keys.includes(o.key) || failedKeys.has(o.key));
 			this.selected.clear();
-			this.render();
+			// List again: the counts and the line about marked files change.
+			await this.load();
 		}, true).open();
 	}
 
 	onClose(): void {
 		this.contentEl.empty();
+	}
+}
+
+/** A listing, or nothing where the folder does not exist yet (WebDAV answers 404). */
+async function listOrNothing(backend: StorageBackend, prefix: string): Promise<StoredObject[]> {
+	try {
+		return await backend.list(prefix);
+	} catch (err) {
+		if ((err as { status?: number }).status === 404) return [];
+		throw err;
+	}
+}
+
+/**
+ * The storage's clock. The age of a mark is counted by it only: a device clock that is off
+ * would make a fresh mark look old. Without the storage's time this throws.
+ */
+async function storageNow(backend: StorageBackend): Promise<number> {
+	const now = await backend.serverTime?.().catch(() => null);
+	if (typeof now !== "number") throw new Error(t("marks.noClock"));
+	return now;
+}
+
+/** Deletes an object; one that is gone already (404) counts as deleted. */
+async function deleteOrGone(backend: StorageBackend, key: string): Promise<void> {
+	try {
+		await backend.delete(key);
+	} catch (err) {
+		if ((err as { status?: number }).status !== 404) throw err;
 	}
 }

@@ -1,7 +1,18 @@
-import { Notice, TFile, getLinkpath, type App, type EmbedCache } from "obsidian";
+import { MarkdownView, Notice, TFile, getLinkpath, type App, type EmbedCache } from "obsidian";
 import { mimeOf } from "./mime";
 import { t } from "./i18n";
-import { applyReplacements, canvasUsesFile, formatBytes, isAttachment, keyholeEmbed, looksLikeAttachment, sizeOf, type Replacement } from "./migrate-rules";
+import {
+	applyReplacements,
+	canvasUsesFile,
+	changedRange,
+	formatBytes,
+	isAttachment,
+	keyholeEmbed,
+	looksLikeAttachment,
+	mentionsFile,
+	sizeOf,
+	type Replacement,
+} from "./migrate-rules";
 import { messageOf } from "./render";
 import type { KeyholeSettings } from "./settings";
 import type { StoredFile, Uploader } from "./upload";
@@ -32,12 +43,28 @@ export interface MigrateContext {
 	uploader: Uploader;
 }
 
+export interface AddedResult {
+	stored: StoredFile;
+	/** The link in the note now points to the storage. False if the link was not found anymore. */
+	rewritten: boolean;
+	/** The local file went to the trash. */
+	trashed: boolean;
+}
+
 /**
  * Moves the local attachments embedded in a note to Keyhole: uploads them
  * (images shrunk like new uploads), rewrites the embeds to keyhole:// links and
  * then moves the local files to the trash – unless another note still uses them.
+ * Pasted, dropped and picked files take the same way: they are saved as local
+ * attachments first (attach.ts) and moved from there with moveAdded.
  */
 export class Migrator {
+	/**
+	 * Local attachments that are being uploaded right now (just pasted, dropped or picked).
+	 * The hint, "move" and "move all" leave them alone, so nothing goes up twice.
+	 */
+	readonly busy = new Set<TFile>();
+
 	constructor(private readonly ctx: MigrateContext) {}
 
 	/** Cheap check from the metadata cache, used to show the menu entry only where it helps. */
@@ -52,7 +79,7 @@ export class Migrator {
 		const paths = new Set<string>();
 		for (const embed of metadataCache.getFileCache(note)?.embeds ?? []) {
 			const file = metadataCache.getFirstLinkpathDest(getLinkpath(embed.link), note.path);
-			if (!file || !isAttachment(file.extension)) continue;
+			if (!file || !isAttachment(file.extension) || this.busy.has(file)) continue;
 			if (!shouldUpload({ name: file.name, type: mimeOf(file.name), size: file.stat.size }, settings)) continue;
 			paths.add(file.path);
 		}
@@ -76,7 +103,7 @@ export class Migrator {
 				if (looksLikeAttachment(linkpath)) missing.add(linkpath);
 				continue;
 			}
-			if (!isAttachment(file.extension)) continue;
+			if (!isAttachment(file.extension) || this.busy.has(file)) continue;
 			if (!shouldUpload({ name: file.name, type: mimeOf(file.name), size: file.stat.size }, settings)) {
 				skipped++;
 				continue;
@@ -121,14 +148,7 @@ export class Migrator {
 			notice.setMessage(t("move.progress", { done: ++done, count: targets.size }));
 		}
 
-		let applied = 0;
-		if (replacements.length) {
-			await app.vault.process(note, (text) => {
-				const result = applyReplacements(text, replacements);
-				applied = result.applied;
-				return result.text;
-			});
-		}
+		const applied = replacements.length ? await this.rewrite(note, replacements) : 0;
 
 		// Only remove local files whose links were all rewritten and that no other note uses.
 		let trashed = 0;
@@ -200,13 +220,7 @@ export class Migrator {
 				original: embed.original,
 				replacement: keyholeEmbed(stored.name, sizeOf(embed.original), stored.ref),
 			}));
-			let applied = 0;
-			await app.vault.process(note, (text) => {
-				const result = applyReplacements(text, replacements);
-				applied = result.applied;
-				return result.text;
-			});
-			if (applied < replacements.length) complete = false;
+			if ((await this.rewrite(note, replacements)) < replacements.length) complete = false;
 		}
 
 		let trashed = false;
@@ -215,6 +229,69 @@ export class Migrator {
 			trashed = true;
 		}
 		return { stored, notes: uses.length, trashed };
+	}
+
+	/**
+	 * Moves a file that was just saved as a local attachment of `note` (paste, drop, picker) and
+	 * linked there as `link`. Uploads `data` (the file as it was added: the same bytes as the
+	 * local copy), and only once the storage confirms it rewrites that one link and moves the
+	 * local file to the trash. The local file stays if anything else still refers to it: another
+	 * note, a canvas, or a second link in this note (copied while it was uploading).
+	 * If the upload fails this throws, and nothing in the vault has changed.
+	 */
+	async moveAdded(file: TFile, note: TFile, link: string, data: File): Promise<AddedResult> {
+		const stored = await this.ctx.uploader.store(data, file.name);
+		const replacement = keyholeEmbed(stored.name, "", stored.ref);
+		// No offsets: the link went in a moment ago, and the text around it may have changed since.
+		const applied = await this.rewrite(note, [{ start: -1, end: -1, original: link, replacement }]);
+		if (!applied) return { stored, rewritten: false, trashed: false };
+		let trashed = false;
+		if (this.ctx.settings().trashMovedAttachments && (await this.unusedAfterMove(file, note, replacement))) {
+			await this.ctx.app.fileManager.trashFile(file);
+			trashed = true;
+		}
+		return { stored, rewritten: true, trashed };
+	}
+
+	/** The note on disk carries the new link, and nothing refers to the local file anymore. */
+	private async unusedAfterMove(file: TFile, note: TFile, replacement: string): Promise<boolean> {
+		const { vault } = this.ctx.app;
+		if (!(vault.getAbstractFileByPath(file.path) instanceof TFile)) return false;
+		const text = await vault.read(note);
+		if (!text.includes(replacement) || mentionsFile(text, file.name)) return false;
+		return !(await this.usedElsewhere(file, note));
+	}
+
+	/**
+	 * Applies replacements to a note: in an open editor if there is one (cursor and undo history
+	 * stay), otherwise in the file. Counts only what reached the disk: a replacement whose text
+	 * the saved note does not contain does not count, so a local file is never trashed while
+	 * the note on disk still links it.
+	 */
+	private async rewrite(note: TFile, replacements: Replacement[]): Promise<number> {
+		const { vault } = this.ctx.app;
+		let applied = 0;
+		const view = editingView(this.ctx.app, note);
+		if (view) {
+			const editor = view.editor;
+			const before = editor.getValue();
+			const result = applyReplacements(before, replacements);
+			applied = result.applied;
+			const change = changedRange(before, result.text);
+			if (change) {
+				editor.replaceRange(change.text, editor.offsetToPos(change.from), editor.offsetToPos(change.to));
+				await view.save();
+			}
+		} else {
+			await vault.process(note, (text) => {
+				const result = applyReplacements(text, replacements);
+				applied = result.applied;
+				return result.text;
+			});
+		}
+		if (!applied) return 0;
+		const saved = await vault.read(note);
+		return Math.min(applied, replacements.filter((r) => saved.includes(r.replacement)).length);
 	}
 
 	/** Local attachments that Keyhole takes (type and size) and that at least one note links to. */
@@ -229,6 +306,7 @@ export class Migrator {
 				(file) =>
 					isAttachment(file.extension) &&
 					linked.has(file.path) &&
+					!this.busy.has(file) &&
 					shouldUpload({ name: file.name, type: mimeOf(file.name), size: file.stat.size }, settings),
 			);
 	}
@@ -273,4 +351,17 @@ export class Migrator {
 		}
 		return false;
 	}
+}
+
+/**
+ * A view in which the note is being edited right now (Live Preview or source mode), preferring
+ * the one with `editor`, or null. Reading view does not count: there the view saves its own
+ * copy of the text, not the editor's, so a change made through the editor would never reach the file.
+ */
+export function editingView(app: App, note: TFile, editor?: unknown): MarkdownView | null {
+	const views: MarkdownView[] = [];
+	app.workspace.iterateAllLeaves((leaf) => {
+		if (leaf.view instanceof MarkdownView && leaf.view.file === note && leaf.view.getMode() === "source") views.push(leaf.view);
+	});
+	return views.find((v) => v.editor === editor) ?? views[0] ?? null;
 }
