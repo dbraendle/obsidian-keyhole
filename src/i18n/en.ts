@@ -30,6 +30,7 @@ export const en = {
 	"notice.saveFailed": "Keyhole: could not save \"{name}\" in the vault ({reason}). It was not added.",
 	"notice.linkFailed": "Keyhole: the files were saved in the vault but could not be linked in the note ({reason}). Nothing was uploaded.",
 	"notice.linkChanged": "Keyhole: \"{name}\" was uploaded, but its link in the note changed meanwhile, so the note keeps the local attachment.",
+	"upload.metadataFailed": "the picture could not be prepared ({message}), and the original would carry the metadata your settings remove",
 	"upload.notConfirmed": "the storage does not show the file after the upload",
 	"upload.sizeMismatch": "the storage shows the file with {actual} bytes instead of {expected}",
 	"notice.secretIsVaultKey": "This looks like your encryption key (keyhole-key-v1:…), not the storage's secret. The encryption key belongs under Encryption; here goes the secret access key or token from your storage provider. Nothing was saved.",

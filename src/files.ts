@@ -359,6 +359,7 @@ export class FileActions {
 		// Exactly what the dialog announces: a mark that grows old enough meanwhile waits.
 		const confirmed = new Set(due.map((m) => m.markKey));
 		const size = formatBytes(due.reduce((sum, m) => sum + (sizes.get(m.key) ?? 0), 0));
+		const names = due.map((m) => m.key.slice(prefix.length)).sort();
 		new ConfirmModal(this.ctx.app, t("marks.confirm.title"), t("marks.confirm.text", { count: due.length, size, days }), t("marks.confirm"), async () => {
 			// Settings changed while the dialog was open (a sync, another storage): start over.
 			if (this.ctx.backend() !== backend || normalizePrefix(this.ctx.settings().keyPrefix) !== prefix) {
@@ -378,7 +379,7 @@ export class FileActions {
 				notice.setMessage(t("notice.error", { message: messageOf(err) }));
 			}
 			window.setTimeout(() => notice.hide(), 10000);
-		}, true).open();
+		}, true, names).open();
 	}
 
 	/** Collects the keys all notes and canvases in this vault refer to. */
@@ -607,6 +608,8 @@ export class ConfirmModal extends Modal {
 		private readonly confirmText: string,
 		private readonly onConfirm: () => void | Promise<void>,
 		private readonly danger = false,
+		/** Shown as a scrollable list below the text, e.g. the files about to be deleted. */
+		private readonly items: string[] = [],
 	) {
 		super(app);
 	}
@@ -614,6 +617,10 @@ export class ConfirmModal extends Modal {
 	onOpen(): void {
 		this.setTitle(this.heading);
 		this.contentEl.createEl("p", { text: this.text });
+		if (this.items.length) {
+			const list = this.contentEl.createEl("ul", { cls: "keyhole-confirm-list" });
+			for (const item of this.items) list.createEl("li", { text: item });
+		}
 		new Setting(this.contentEl)
 			.addButton((b) => b.setButtonText(t("common.cancel")).onClick(() => this.close()))
 			.addButton((b) => {

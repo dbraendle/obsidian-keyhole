@@ -26,6 +26,7 @@ export const de: Record<TextKey, string> = {
 	"notice.saveFailed": "Keyhole: „{name}“ konnte nicht im Vault gespeichert werden ({reason}). Die Datei wurde nicht eingefügt.",
 	"notice.linkFailed": "Keyhole: Die Dateien liegen im Vault, konnten aber nicht in die Notiz eingefügt werden ({reason}). Es wurde nichts hochgeladen.",
 	"notice.linkChanged": "Keyhole: „{name}“ wurde hochgeladen, aber sein Link in der Notiz hat sich inzwischen geändert. Die Notiz behält den lokalen Anhang.",
+	"upload.metadataFailed": "das Bild ließ sich nicht aufbereiten ({message}), und das Original enthielte die Metadaten, die deine Einstellungen entfernen",
 	"upload.notConfirmed": "der Speicher zeigt die Datei nach dem Upload nicht an",
 	"upload.sizeMismatch": "der Speicher zeigt die Datei mit {actual} statt {expected} Bytes an",
 	"notice.secretIsVaultKey": "Das sieht nach deinem Verschlüsselungsschlüssel aus (keyhole-key-v1:…), nicht nach dem Secret des Speichers. Der Verschlüsselungsschlüssel gehört unter „Verschlüsselung“; hierher gehört der Secret Access Key oder das Token deines Speicheranbieters. Es wurde nichts gespeichert.",

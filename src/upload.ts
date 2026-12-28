@@ -160,6 +160,12 @@ export class Uploader {
 	/** One image at a time: decoding a 12-megapixel photo takes a lot of memory on phones. */
 	private optimizing: Promise<unknown> = Promise.resolve();
 
+	/**
+	 * The prepared picture, or null to upload the original. If preparing fails and the user
+	 * chose to remove metadata, this rejects instead: the original would carry exactly what
+	 * should not go up (the caller keeps the local attachment). Only a failed shrink with
+	 * metadata kept falls back to the original.
+	 */
 	private optimize(file: File, name: string, settings: Preparation): Promise<File | null> {
 		const run = this.optimizing.then(() =>
 			prepareImage(file, name, {
@@ -167,10 +173,13 @@ export class Uploader {
 				maxEdge: settings.imageMaxEdge,
 				quality: settings.imageQuality / 100,
 				metadata: settings.imageMetadata,
-			}).catch(() => null),
+			}),
 		);
-		this.optimizing = run;
-		return run;
+		this.optimizing = run.catch(() => undefined);
+		return run.catch((err: unknown) => {
+			if (settings.imageMetadata === "keep") return null;
+			throw new Error(t("upload.metadataFailed", { message: err instanceof Error ? err.message : String(err) }));
+		});
 	}
 }
 
