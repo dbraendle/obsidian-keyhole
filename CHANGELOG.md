@@ -2,7 +2,8 @@
 
 ## 0.12.1
 
-- Keyhole asks once per vault whether to turn on "Store each file only once": at the next start after the update, or the start after the set-up guide, never together with another question. It stays off by default because Keyhole cannot see whether a device with 0.11 is still around; the question says when it is safe (every device on 0.12 or later) and turns it on with one tap. "Not now" leaves everything as it is; the setting is under Uploads. A vault that has it on already is not asked.
+- Keyhole asks once per vault whether to turn on "Store each file only once": after the update (at the next start, or at once when Obsidian updates the plugin while it runs), or the start after the set-up guide, never together with another question. It stays off by default because Keyhole cannot see whether a device with 0.11 is still around; the question says when it is safe (every device on 0.12 or later) and turns it on with one tap. "Leave it off" changes nothing and is not asked again; the setting is under Uploads. A vault that has it on already is not asked.
+- **No unencrypted uploads into an encrypted vault from a device whose plugin settings did not sync.** Such a device believed the vault was unencrypted and uploaded in the clear, also after answering "Connect" to "Is this the same vault?". The vault file in the storage names the vault's key: Keyhole now takes that fingerprint over into the settings like the vault's id, turns "Encrypt new uploads" on and asks for the key; until the key is on the device, nothing is uploaded from it (files stay local attachments). A device where encryption was switched off on purpose keeps its setting.
 
 ## 0.12.0
 

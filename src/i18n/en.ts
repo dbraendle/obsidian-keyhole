@@ -245,8 +245,10 @@ export const en = {
 	"dedupOffer.text":
 		"Keyhole can link a file that is already in your storage instead of uploading it again. The same file is then stored once, however often you add it: in another month, under another name or from another device.",
 	"dedupOffer.detail":
-		"Turn it on once every device that uses this vault runs Keyhole 0.12 or later. Older versions delete for good when they clean up, and they do not know that a file was linked again. You can change this at any time in the settings under Uploads.",
+		"Only turn it on when every device that uses this vault runs Keyhole 0.12 or later. Older versions delete for good when they clean up, and they do not know that a file was linked again.",
+	"dedupOffer.hint": "You can change this at any time in the settings under Uploads.",
 	"dedupOffer.on": "Turn on",
+	"dedupOffer.off": "Leave it off",
 	"dedupOffer.turnedOn": "Keyhole: each file is stored only once from now on. If your plugin settings do not sync, turn it on on your other devices too.",
 	"settings.dedup.desc":
 		"Before uploading, Keyhole asks the storage whether the same file is already there (uploaded in another month, under another name or from another device) and links that one instead. For this it keeps a small pointer per file in the folder \"index\". Files keep their readable names. If the look-up fails, the file is simply uploaded. Off by default: turn it on only once every device runs Keyhole 0.12 or later. Older versions do not know about this, and their \"Clean up storage\" deletes for good, so it could offer a file that a note on a newer device has just linked again.",

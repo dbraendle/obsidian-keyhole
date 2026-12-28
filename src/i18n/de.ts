@@ -236,8 +236,10 @@ export const de: Record<TextKey, string> = {
 	"dedupOffer.text":
 		"Keyhole kann eine Datei verlinken, die schon in deinem Speicher liegt, statt sie noch einmal hochzuladen. Dieselbe Datei liegt dann nur einmal dort, egal wie oft du sie hinzufügst: in einem anderen Monat, unter anderem Namen oder von einem anderen Gerät.",
 	"dedupOffer.detail":
-		"Schalte das ein, sobald auf jedem Gerät, das diesen Vault nutzt, Keyhole 0.12 oder neuer läuft. Ältere Versionen löschen beim Aufräumen endgültig und wissen nicht, dass eine Datei wieder verlinkt wurde. Ändern kannst du das jederzeit in den Einstellungen unter Uploads.",
+		"Schalte das erst ein, wenn auf jedem Gerät, das diesen Vault nutzt, Keyhole 0.12 oder neuer läuft. Ältere Versionen löschen beim Aufräumen endgültig und wissen nicht, dass eine Datei wieder verlinkt wurde.",
+	"dedupOffer.hint": "Ändern kannst du das jederzeit in den Einstellungen unter Uploads.",
 	"dedupOffer.on": "Einschalten",
+	"dedupOffer.off": "Aus lassen",
 	"dedupOffer.turnedOn": "Keyhole: Ab jetzt wird jede Datei nur einmal gespeichert. Wenn deine Plugin-Einstellungen nicht synchronisiert werden, schalte es auch auf deinen anderen Geräten ein.",
 	"settings.dedup.desc":
 		"Vor dem Hochladen fragt Keyhole den Speicher, ob dieselbe Datei schon dort liegt (aus einem anderen Monat, unter anderem Namen oder von einem anderen Gerät), und verlinkt dann diese. Dafür legt es pro Datei einen kleinen Zeiger im Ordner „index“ ab. Die Dateien behalten ihre lesbaren Namen. Klappt die Abfrage nicht, wird die Datei einfach hochgeladen. Standardmäßig aus: Schalte es erst ein, wenn alle Geräte Keyhole 0.12 oder neuer haben. Ältere Versionen kennen das nicht, und ihr „Speicher aufräumen“ löscht endgültig; es könnte also eine Datei anbieten, die eine Notiz auf einem neueren Gerät gerade wieder verlinkt hat.",

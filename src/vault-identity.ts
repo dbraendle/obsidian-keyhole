@@ -6,7 +6,10 @@
  * vault that uses it, by the random vault id from the synced settings (keychain.ts). The first
  * device of a vault that uses a place writes its id there; every device compares it:
  *
- * - The file names this vault (its id, or an id this device used before for it): go on.
+ * - The file names this vault (its id, or an id this device used before for it): go on. If it
+ *   also names the vault's encryption key and the settings here name none (they did not sync),
+ *   the fingerprint is taken over too: the vault uses encryption, so this device must not
+ *   upload unencrypted (it needs the key first).
  * - No file, or one without an id (vaults from before 0.12): go on, and write the id.
  * - The file cannot be read: go on (as for the key fingerprint), never write over it.
  * - Another id: it may be this vault, set up on a device whose plugin settings did not sync.
@@ -27,8 +30,11 @@ export const MAX_FOLDERS = 50;
 const PARALLEL = 4;
 
 export type LocationJudgement =
-	/** This vault's place. `claim`: its file does not name a vault yet, so this vault's id may be written. */
-	| { verdict: "ours"; claim: boolean }
+	/**
+	 * This vault's place. `claim`: its file does not name a vault yet, so this vault's id may be
+	 * written. `fingerprint`: the encryption key its file names, if it names one.
+	 */
+	| { verdict: "ours"; claim: boolean; fingerprint?: string }
 	/** The file in this vault's folder (`folder`) or at the top level of the bucket (`root`) names another vault. */
 	| { verdict: "other"; where: "folder" | "root"; vaultId: string }
 	/** The file in this vault's folder could not be read. */
@@ -50,7 +56,8 @@ export async function judgeLocation(backend: StorageBackend, prefix: string, isO
 		const rootId = root.state === "found" ? root.file.vaultId : undefined;
 		if (rootId && !isOurs(rootId)) return { verdict: "other", where: "root", vaultId: rootId };
 	}
-	return { verdict: "ours", claim: !ownId };
+	const fingerprint = own.state === "found" ? own.file.e2eFingerprint : undefined;
+	return fingerprint ? { verdict: "ours", claim: !ownId, fingerprint } : { verdict: "ours", claim: !ownId };
 }
 
 /**

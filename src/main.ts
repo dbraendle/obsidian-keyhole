@@ -562,7 +562,7 @@ export default class KeyholePlugin extends Plugin {
 			this.location = null;
 			this.declined.clear();
 		}
-		// Each round needs a "Connect": after it, the id the storage named is this vault's.
+		// Each round takes something over from the vault file: the id after "Connect", then the key's fingerprint.
 		for (let round = 0; round < 5; round++) {
 			this.location ??= this.runLocationCheck();
 			const run = this.location;
@@ -584,6 +584,14 @@ export default class KeyholePlugin extends Plugin {
 		const judged = await judgeLocation(backend, prefix, isOurs);
 		if (judged.verdict === "unknown") return "unknown";
 		if (judged.verdict === "ours") {
+			// The vault's file names its encryption key and the settings here name none (they did not
+			// sync to this device): the vault uses encryption. Take the fingerprint over like the id,
+			// so nothing goes up unencrypted from here; the key itself has to be added on this device.
+			if (judged.fingerprint && !this.settings.e2eFingerprint) {
+				await this.adoptFingerprint(judged.fingerprint);
+				if (!this.keyMatches) new Notice(t("setup.hint.key"), 15000);
+				return "again";
+			}
 			// Best effort: the next session tries again.
 			if (judged.claim) await claimLocation(backend, prefix, this.settings.vaultId, this.settings.e2eFingerprint, isOurs).catch(() => undefined);
 			return "ok";
@@ -1142,7 +1150,7 @@ class SameVaultModal extends Modal {
 	}
 }
 
-/** Asked once per vault: turn on "Store each file only once"? Closing it counts as "not now": nothing changes. */
+/** Asked once per vault: turn on "Store each file only once"? Closing it counts as "leave it off": nothing changes. */
 class DedupOfferModal extends Modal {
 	private answered = false;
 
@@ -1156,14 +1164,16 @@ class DedupOfferModal extends Modal {
 	onOpen(): void {
 		this.setTitle(t("dedupOffer.title"));
 		this.contentEl.createEl("p", { text: t("dedupOffer.text") });
-		this.contentEl.createEl("p", { cls: "setting-item-description", text: t("dedupOffer.detail") });
+		// When it is safe is the sentence that matters: plain text, not the small print.
+		this.contentEl.createEl("p", { text: t("dedupOffer.detail") });
+		this.contentEl.createEl("p", { cls: "setting-item-description", text: t("dedupOffer.hint") });
 		const answer = (turnOn: boolean) => () => {
 			this.answered = true;
 			this.onAnswer(turnOn);
 			this.close();
 		};
 		new Setting(this.contentEl)
-			.addButton((b) => b.setButtonText(t("toolbar.notNow")).onClick(answer(false)))
+			.addButton((b) => b.setButtonText(t("dedupOffer.off")).onClick(answer(false)))
 			.addButton((b) => b.setButtonText(t("dedupOffer.on")).setCta().onClick(answer(true)));
 	}
 
