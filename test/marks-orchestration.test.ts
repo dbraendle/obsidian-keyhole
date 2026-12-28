@@ -193,6 +193,40 @@ describe("deleting marked files: by the age of the mark only", () => {
 		expect(await listMarks(env.backend, "")).toEqual([]);
 	});
 
+	it("spares a file another device protected with a kept mark, although this device read the plain mark before (never a cached copy)", async () => {
+		const env = setup({});
+		env.backend.caching = true;
+		const key = await markedFile(env, "kept", "kept.pdf", 45);
+		const markKey = markKeyOf(key) ?? "";
+		// This device read the mark once, while it was a plain mark: that copy is in its cache.
+		expect(await markState(env.backend, markKey)).toBe("marked");
+		expect(new TextDecoder().decode(await env.backend.get(markKey))).toBe(`keyhole-removed-v1\n${key}\n`);
+		// A device that may not delete shows the file and writes a kept mark over it.
+		env.backend.changeElsewhere(markKey, bytes(`keyhole-removed-v1\n${key}\nkept\n`));
+		expect(new TextDecoder().decode(await env.backend.get(markKey))).toBe(`keyhole-removed-v1\n${key}\n`);
+		const result = await env.actions.deleteMarked(30);
+		expect(result).toEqual({ deleted: 0, kept: 0, failed: [] });
+		expect(env.backend.text(key)).toBe("kept");
+	});
+
+	it("spares a file whose mark another device took back between the listing and the deletion, also with the old mark in the cache", async () => {
+		const env = setup({});
+		env.backend.caching = true;
+		const key = await markedFile(env, "back", "back.pdf", 45);
+		const markKey = markKeyOf(key) ?? "";
+		await env.backend.get(markKey);
+		// Right after this device listed the marks, the other device deletes this one.
+		const list = env.backend.list.bind(env.backend);
+		env.backend.list = async (prefix) => {
+			const out = await list(prefix);
+			if (prefix === "removed/") env.backend.deleteElsewhere(markKey);
+			return out;
+		};
+		const result = await env.actions.deleteMarked(30);
+		expect(result.deleted).toBe(0);
+		expect(env.backend.text(key)).toBe("back");
+	});
+
 	it("deletes nothing when the storage does not tell its time", async () => {
 		const env = setup({});
 		const key = await markedFile(env, "old", "old.pdf", 45);
@@ -260,8 +294,8 @@ describe("deleting marked files: notes that sync in meanwhile, large runs", () =
 		const linked = await markedFile(env, "arrives", "arrives.pdf", 45);
 		const other = await markedFile(env, "other", "other.pdf", 45);
 		// The sync writes a note that links `linked` while its mark is being read.
-		const get = env.backend.get.bind(env.backend);
-		env.backend.get = async (key) => {
+		const get = env.backend.getFresh.bind(env.backend);
+		env.backend.getFresh = async (key) => {
 			if (key === markKeyOf(linked)) env.vault.sync("New.md", `![](keyhole://main/${linked})`);
 			return get(key);
 		};
@@ -276,8 +310,8 @@ describe("deleting marked files: notes that sync in meanwhile, large runs", () =
 	it("reads a note changed or renamed during the run, not only new ones", async () => {
 		const env = setup({ "Note.md": "first draft" });
 		const key = await markedFile(env, "edited", "edited.pdf", 45);
-		const get = env.backend.get.bind(env.backend);
-		env.backend.get = async (k) => {
+		const get = env.backend.getFresh.bind(env.backend);
+		env.backend.getFresh = async (k) => {
 			env.vault.sync("Note.md", `now links keyhole://main/${key}`);
 			return get(k);
 		};
@@ -288,8 +322,8 @@ describe("deleting marked files: notes that sync in meanwhile, large runs", () =
 	it("stops deleting when a note that arrives cannot be read", async () => {
 		const env = setup({});
 		const key = await markedFile(env, "one", "one.pdf", 45);
-		const get = env.backend.get.bind(env.backend);
-		env.backend.get = async (k) => {
+		const get = env.backend.getFresh.bind(env.backend);
+		env.backend.getFresh = async (k) => {
 			env.vault.unreadable.add("Broken.md");
 			env.vault.sync("Broken.md", "?");
 			return get(k);

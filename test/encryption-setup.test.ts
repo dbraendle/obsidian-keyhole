@@ -143,8 +143,8 @@ describe("encrypted uploads", () => {
 		await writeVaultFile(backend, PREFIX, { e2eFingerprint: await keyFingerprint(key) });
 		const { plugin, keyForUploads } = await encryptedDevice(backend, key);
 		let reads = 0;
-		const get = backend.get.bind(backend);
-		backend.get = (k) => {
+		const get = backend.getFresh.bind(backend);
+		backend.getFresh = (k) => {
 			reads++;
 			return get(k);
 		};

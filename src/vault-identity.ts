@@ -118,7 +118,7 @@ export async function otherVaultFolders(
 
 /**
  * The backend with writes held back by `gate`: every put and delete waits for it and fails if it
- * rejects. Reading (get, list, stream URLs) is never held back.
+ * rejects. Reading (get, getFresh, list, stream URLs) is never held back.
  */
 export function guardWrites(backend: StorageBackend, gate: () => Promise<void>): StorageBackend {
 	const guarded: StorageBackend = {
@@ -128,6 +128,7 @@ export function guardWrites(backend: StorageBackend, gate: () => Promise<void>):
 			await backend.put(key, data, contentType);
 		},
 		get: (key) => backend.get(key),
+		getFresh: (key) => backend.getFresh(key),
 		streamUrl: (key, ttlSeconds) => backend.streamUrl(key, ttlSeconds),
 		test: () => backend.test(),
 		list: (prefix) => backend.list(prefix),

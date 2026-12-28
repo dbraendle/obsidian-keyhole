@@ -1,5 +1,5 @@
 import { sha256Hex } from "../crypto";
-import { encodeKeyPath, http, serverDate, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
+import { encodeKeyPath, FRESH_HEADERS, http, serverDate, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseS3Folders, parseS3List } from "./listing";
 import { multipartUpload } from "./multipart";
 import type { ByteSource } from "./source";
@@ -72,6 +72,14 @@ export class S3Backend implements StorageBackend {
 	}
 
 	async get(key: string): Promise<ArrayBuffer> {
+		return this.read(key, false);
+	}
+
+	async getFresh(key: string): Promise<ArrayBuffer> {
+		return this.read(key, true);
+	}
+
+	private async read(key: string, fresh: boolean): Promise<ArrayBuffer> {
 		const url = this.objectUrl(key);
 		const headers = await signHeaders(this.creds, {
 			method: "GET",
@@ -79,6 +87,8 @@ export class S3Backend implements StorageBackend {
 			headers: {},
 			payloadHash: await sha256Hex(""),
 		});
+		// Added after signing: they speak to the cache on the way, the signature does not cover them.
+		if (fresh) Object.assign(headers, FRESH_HEADERS);
 		const res = await http({ url: url.toString(), method: "GET", headers }, t("storage.downloadFailed"));
 		return res.arrayBuffer;
 	}
@@ -156,7 +166,7 @@ export class S3Backend implements StorageBackend {
 	async test(): Promise<void> {
 		const body = new TextEncoder().encode(`Keyhole connection test ${new Date().toISOString()}\n`);
 		await this.put(TEST_KEY, body.buffer, "text/plain");
-		const back = await this.get(TEST_KEY);
+		const back = await this.getFresh(TEST_KEY);
 		if (back.byteLength !== body.byteLength) throw new StorageError(t("storage.readBackMismatch"));
 	}
 }

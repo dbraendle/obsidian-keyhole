@@ -120,7 +120,7 @@ describe("marking", () => {
 		expect(await unmarkIfMarked(backend, KEY)).toBe(true);
 		expect(deletes).toEqual([markKeyOf(KEY)]);
 		// S3 answers 403 for a missing key without s3:ListBucket: no mark, as far as anyone can tell.
-		backend.get = async () => {
+		backend.getFresh = async () => {
 			throw Object.assign(new Error("forbidden"), { status: 403 });
 		};
 		expect(await unmarkIfMarked(backend, KEY)).toBe(false);
