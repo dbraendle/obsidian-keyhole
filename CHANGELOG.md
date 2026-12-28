@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- Keyhole asks once per vault whether to turn on "Store each file only once": at the next start after the update, or the start after the set-up guide, never together with another question. It stays off by default because Keyhole cannot see whether a device with 0.11 is still around; the question says when it is safe (every device on 0.12 or later) and turns it on with one tap. "Not now" leaves everything as it is; the setting is under Uploads. A vault that has it on already is not asked.
+
 ## 0.12.0
 
 - **Coming from 0.11:** update every device before you clean up, delete marked files or turn on "Store each file only once" (older versions delete for good and know neither marks nor pointers). A second device whose plugin settings do not sync asks once whether it is the same vault: answer **Connect**. If one vault uses the top level of a bucket and another vault a folder in the same bucket, the vault in the folder is held back after the update (it uploads, marks and deletes nothing there; its links keep showing): give it a bucket of its own.

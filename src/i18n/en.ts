@@ -241,6 +241,13 @@ export const en = {
 	"vault.blocked.folder": "This folder in storage belongs to another vault. Choose another folder for this vault (Settings → Keyhole → Folder in storage). Until then Keyhole uploads, marks and deletes nothing there; existing links still show. Answered by mistake? Test the connection to be asked again.",
 	"vault.blocked.bucket": "The top level of this storage belongs to another vault, so this vault cannot use this storage, neither at the top level nor in a folder. Use a bucket (or credentials) of its own for this vault. Until then Keyhole uploads, marks and deletes nothing there; existing links still show. Answered by mistake? Test the connection to be asked again.",
 	"settings.dedup": "Store each file only once",
+	"dedupOffer.title": "Store each file only once?",
+	"dedupOffer.text":
+		"Keyhole can link a file that is already in your storage instead of uploading it again. The same file is then stored once, however often you add it: in another month, under another name or from another device.",
+	"dedupOffer.detail":
+		"Turn it on once every device that uses this vault runs Keyhole 0.12 or later. Older versions delete for good when they clean up, and they do not know that a file was linked again. You can change this at any time in the settings under Uploads.",
+	"dedupOffer.on": "Turn on",
+	"dedupOffer.turnedOn": "Keyhole: each file is stored only once from now on. If your plugin settings do not sync, turn it on on your other devices too.",
 	"settings.dedup.desc":
 		"Before uploading, Keyhole asks the storage whether the same file is already there (uploaded in another month, under another name or from another device) and links that one instead. For this it keeps a small pointer per file in the folder \"index\". Files keep their readable names. If the look-up fails, the file is simply uploaded. Off by default: turn it on only once every device runs Keyhole 0.12 or later. Older versions do not know about this, and their \"Clean up storage\" deletes for good, so it could offer a file that a note on a newer device has just linked again.",
 	"settings.alias": "Storage name in links",

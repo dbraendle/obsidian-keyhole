@@ -30,3 +30,25 @@ export function setupOffer(s: SetupState): SetupOffer {
 	if (s.usedHere || s.legacySecret) return s.secretMissing ? "hint-secret" : "hint-key";
 	return "device";
 }
+
+export interface DedupOfferState {
+	/** This device can use the vault's storage (address and secret are there). */
+	storageUsable: boolean;
+	/** "Store each file only once" is on already. */
+	dedupOn: boolean;
+	/** The question was asked for this vault before (synced). */
+	offered: boolean;
+	/** Another dialog opened on this start (the set-up guide, the toolbar question, "is this the same vault?"). */
+	otherDialog: boolean;
+}
+
+/**
+ * Whether to ask, once per vault, to turn on "Store each file only once". It is off by default
+ * while devices with Keyhole 0.11 may still be around (their clean-up deletes for good and does
+ * not know that a file was linked again), and Keyhole cannot see which versions the other
+ * devices run: only the user can say that all of them are updated. Never together with another
+ * dialog; then it is asked on the next start.
+ */
+export function shouldOfferDedup(s: DedupOfferState): boolean {
+	return s.storageUsable && !s.dedupOn && !s.offered && !s.otherDialog;
+}

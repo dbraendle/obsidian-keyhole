@@ -19,7 +19,7 @@ import { LocalAttachmentHint } from "./hint";
 import { initLanguage, t } from "./i18n";
 import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, S3_SECRET_ID, type StorageSecretId } from "./secrets";
 import { chooseVaultId, migrateStorageSecret, migrateVaultKey, rememberVaultId, scopedId } from "./keychain";
-import { setupOffer } from "./setup-rules";
+import { setupOffer, shouldOfferDedup } from "./setup-rules";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
 import { confirmMoveAll } from "./move-all";
 import { MarkKeeper, MIN_MARK_DAYS, SweepRunner } from "./marks";
@@ -245,11 +245,14 @@ export default class KeyholePlugin extends Plugin {
 			hint.update();
 			this.registerEvent(this.app.workspace.on("window-open", (_win, win) => this.watchWindow(win)));
 			this.reapplyToolbar();
-			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
+			const dialog = this.offerSetup() || (Platform.isMobile && this.offerMobileToolbar());
 			// Records the vault's id in the storage where it is missing (or asks if another vault's is there),
 			// then its key, and says so if the storage names another key.
 			void this.verifyLocation().then((ok) => {
-				if (ok) void this.verifyStorageKey();
+				if (!ok) return;
+				void this.verifyStorageKey();
+				// One question per start: not after the guide, the toolbar question or "is this the same vault?".
+				void this.offerDedup(dialog || this.sameVaultAsked);
 			});
 			// Files shown offline last time: take their marks back now (one listing, reused when showing).
 			void this.sweeps.run(false);
@@ -535,6 +538,8 @@ export default class KeyholePlugin extends Plugin {
 
 	/** The vault check of this session (forgotten when the settings change, see checkLocation). */
 	private location: Promise<LocationState | "unknown" | "again"> | null = null;
+	/** "Is this the same vault?" was asked in this session. */
+	private sameVaultAsked = false;
 	/** Places this device was told this session belong to another vault: not asked again until a test. */
 	private readonly declined = new Set<string>();
 
@@ -588,6 +593,7 @@ export default class KeyholePlugin extends Plugin {
 		const blocked = judged.where === "folder" && prefix ? "folder" : "bucket";
 		const place = `${backend.fingerprint}|${prefix}|${judged.where}|${judged.vaultId}`;
 		if (this.declined.has(place)) return blocked;
+		this.sameVaultAsked = true;
 		const answer = await this.askSameVault(judged.where === "root" && prefix ? "root" : "folder", blocked);
 		if (answer === "connect") {
 			await this.adoptVaultId(judged.vaultId);
@@ -1056,14 +1062,40 @@ export default class KeyholePlugin extends Plugin {
 		return true;
 	}
 
-	/** Asks once (per vault, synced) whether to place the upload button in the mobile toolbar. */
-	private offerMobileToolbar(): void {
+	/** Asks once (per vault, synced) whether to place the upload button in the mobile toolbar. Returns true if it asked. */
+	private offerMobileToolbar(): boolean {
 		const config = this.coreConfig();
-		if (!config || this.settings.toolbarPrompted || isPlacedAfterAttach(this.toolbarCommands(config))) return;
+		if (!config || this.settings.toolbarPrompted || isPlacedAfterAttach(this.toolbarCommands(config))) return false;
 		new ToolbarPromptModal(this.app, (mode) => void this.setMobileToolbar(mode)).open();
 		this.settings.toolbarPrompted = true;
 		void this.saveData(this.settings);
+		return true;
 	}
+
+	/**
+	 * Asks once (per vault, synced) whether to turn on "Store each file only once" (see
+	 * shouldOfferDedup): it is off by default, and only the user knows whether every device runs
+	 * 0.12 or later. A vault that has it on already is never asked, also not after turning it off.
+	 */
+	private async offerDedup(otherDialog: boolean): Promise<void> {
+		const s = this.settings;
+		if (s.dedupUploads && !s.dedupOffered) {
+			s.dedupOffered = true;
+			await this.saveData(s);
+			return;
+		}
+		if (!shouldOfferDedup({ storageUsable: this.secretUsable(), dedupOn: s.dedupUploads, offered: s.dedupOffered, otherDialog })) return;
+		// Asked once, whatever the answer (also if the dialog is just closed).
+		s.dedupOffered = true;
+		await this.saveData(s);
+		if (!(await this.askDedup())) return;
+		this.settings.dedupUploads = true;
+		await this.saveSettings();
+		new Notice(t("dedupOffer.turnedOn"), 10000);
+	}
+
+	/** Asks whether to turn on "Store each file only once"; true for "Turn on". Opens a dialog; replaced in tests. */
+	askDedup: () => Promise<boolean> = () => new Promise((resolve) => new DedupOfferModal(this.app, resolve).open());
 
 	/** Rendering errors can come in bursts (one per embed); show at most one notice every few seconds. */
 	private reportError(message: string): void {
@@ -1107,6 +1139,37 @@ class SameVaultModal extends Modal {
 	onClose(): void {
 		this.contentEl.empty();
 		if (!this.answered) this.onAnswer("decline");
+	}
+}
+
+/** Asked once per vault: turn on "Store each file only once"? Closing it counts as "not now": nothing changes. */
+class DedupOfferModal extends Modal {
+	private answered = false;
+
+	constructor(
+		app: App,
+		private readonly onAnswer: (turnOn: boolean) => void,
+	) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.setTitle(t("dedupOffer.title"));
+		this.contentEl.createEl("p", { text: t("dedupOffer.text") });
+		this.contentEl.createEl("p", { cls: "setting-item-description", text: t("dedupOffer.detail") });
+		const answer = (turnOn: boolean) => () => {
+			this.answered = true;
+			this.onAnswer(turnOn);
+			this.close();
+		};
+		new Setting(this.contentEl)
+			.addButton((b) => b.setButtonText(t("toolbar.notNow")).onClick(answer(false)))
+			.addButton((b) => b.setButtonText(t("dedupOffer.on")).setCta().onClick(answer(true)));
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+		if (!this.answered) this.onAnswer(false);
 	}
 }
 
