@@ -19,7 +19,7 @@ import { LocalAttachmentHint } from "./hint";
 import { initLanguage, t } from "./i18n";
 import { bindingId, checkBinding, E2E_KEY_ID, hostOf, HTTP_SECRET_ID, originOf, S3_SECRET_ID, type StorageSecretId } from "./secrets";
 import { chooseVaultId, migrateStorageSecret, migrateVaultKey, rememberVaultId, scopedId } from "./keychain";
-import { setupOffer } from "./setup-rules";
+import { setupOffer, shouldOfferDedup } from "./setup-rules";
 import { exportVaultKey, importVaultKey, keyFingerprint } from "./e2e/format";
 import { confirmMoveAll } from "./move-all";
 import { MarkKeeper, MIN_MARK_DAYS, SweepRunner } from "./marks";
@@ -245,11 +245,14 @@ export default class KeyholePlugin extends Plugin {
 			hint.update();
 			this.registerEvent(this.app.workspace.on("window-open", (_win, win) => this.watchWindow(win)));
 			this.reapplyToolbar();
-			if (!this.offerSetup() && Platform.isMobile) this.offerMobileToolbar();
+			const dialog = this.offerSetup() || (Platform.isMobile && this.offerMobileToolbar());
 			// Records the vault's id in the storage where it is missing (or asks if another vault's is there),
 			// then its key, and says so if the storage names another key.
 			void this.verifyLocation().then((ok) => {
-				if (ok) void this.verifyStorageKey();
+				if (!ok) return;
+				void this.verifyStorageKey();
+				// One question per start: not after the guide, the toolbar question or "is this the same vault?".
+				void this.offerDedup(dialog || this.sameVaultAsked);
 			});
 			// Files shown offline last time: take their marks back now (one listing, reused when showing).
 			void this.sweeps.run(false);
@@ -429,7 +432,7 @@ export default class KeyholePlugin extends Plugin {
 
 	/** The storage, for everything that uploads, marks or deletes: writes wait for the vault check. */
 	getBackend(): StorageBackend {
-		this.backend ??= guardWrites(this.rawBackend(), () => this.ensureLocation());
+		this.backend ??= guardWrites(this.rawBackend(), () => this.gateWrite());
 		return this.backend;
 	}
 
@@ -535,6 +538,8 @@ export default class KeyholePlugin extends Plugin {
 
 	/** The vault check of this session (forgotten when the settings change, see checkLocation). */
 	private location: Promise<LocationState | "unknown" | "again"> | null = null;
+	/** "Is this the same vault?" was asked in this session. */
+	private sameVaultAsked = false;
 	/** Places this device was told this session belong to another vault: not asked again until a test. */
 	private readonly declined = new Set<string>();
 
@@ -557,7 +562,7 @@ export default class KeyholePlugin extends Plugin {
 			this.location = null;
 			this.declined.clear();
 		}
-		// Each round needs a "Connect": after it, the id the storage named is this vault's.
+		// Each round takes something over from the vault file: the id after "Connect", then the key's fingerprint.
 		for (let round = 0; round < 5; round++) {
 			this.location ??= this.runLocationCheck();
 			const run = this.location;
@@ -579,6 +584,14 @@ export default class KeyholePlugin extends Plugin {
 		const judged = await judgeLocation(backend, prefix, isOurs);
 		if (judged.verdict === "unknown") return "unknown";
 		if (judged.verdict === "ours") {
+			// The vault's file names its encryption key and the settings here name none (they did not
+			// sync to this device): the vault uses encryption. Take the fingerprint over like the id,
+			// so nothing goes up unencrypted from here; the key itself has to be added on this device.
+			if (judged.fingerprint && !this.settings.e2eFingerprint) {
+				await this.adoptFingerprint(judged.fingerprint);
+				if (!this.keyMatches) new Notice(t("setup.hint.key"), 15000);
+				return "again";
+			}
 			// Best effort: the next session tries again.
 			if (judged.claim) await claimLocation(backend, prefix, this.settings.vaultId, this.settings.e2eFingerprint, isOurs).catch(() => undefined);
 			return "ok";
@@ -588,6 +601,7 @@ export default class KeyholePlugin extends Plugin {
 		const blocked = judged.where === "folder" && prefix ? "folder" : "bucket";
 		const place = `${backend.fingerprint}|${prefix}|${judged.where}|${judged.vaultId}`;
 		if (this.declined.has(place)) return blocked;
+		this.sameVaultAsked = true;
 		const answer = await this.askSameVault(judged.where === "root" && prefix ? "root" : "folder", blocked);
 		if (answer === "connect") {
 			await this.adoptVaultId(judged.vaultId);
@@ -616,10 +630,22 @@ export default class KeyholePlugin extends Plugin {
 		return t(state === "folder" ? "vault.blocked.folder" : "vault.blocked.bucket");
 	}
 
-	/** Before a write (see getBackend): rejects with the reason if this vault may not write there. */
+	/** Rejects with the reason if this vault may not write where its settings point. */
 	private async ensureLocation(): Promise<void> {
 		const state = await this.checkLocation();
 		if (state !== "ok") throw new StorageError(this.locationMessage(state));
+	}
+
+	/**
+	 * Before every write (see getBackend): the vault check. It also rejects if this very check
+	 * learned from the storage that the vault uses encryption (the storage could not be asked
+	 * before): what is about to be written was prepared without knowing that, so it must not go
+	 * up as it is. The next attempt knows.
+	 */
+	private async gateWrite(): Promise<void> {
+		const known = this.settings.e2eFingerprint;
+		await this.ensureLocation();
+		if (this.settings.e2eFingerprint !== known) throw new StorageError(t("e2e.learned"));
 	}
 
 	/** On start: so a conflict is asked about before anything is uploaded. False if held back. */
@@ -725,12 +751,14 @@ export default class KeyholePlugin extends Plugin {
 	 * produce files the other devices cannot read.
 	 */
 	private async keyForUploads(): Promise<Uint8Array<ArrayBuffer> | null> {
+		// The vault check comes first: it may only now learn from the storage that this vault uses
+		// encryption (settings that did not sync, a storage that was not reachable on start), and
+		// that decides everything below. Another vault's place is refused here too, with the reason.
+		await this.ensureLocation();
 		if (!this.settings.e2eEnabled) return null;
 		const key = this.vaultKey();
-		if (!key) throw new StorageError(t("e2e.noKey"));
+		if (!key) throw new StorageError(t("e2e.noKeyUpload"));
 		if ((await keyFingerprint(key)) !== this.settings.e2eFingerprint) throw new StorageError(t("e2e.keyMismatch"));
-		// Another vault's place: its file names its key, not this vault's. Say why nothing is uploaded.
-		await this.ensureLocation();
 		// The settings may come from a device that created a key of its own: the storage has the last word.
 		// If it cannot be asked (offline), the check above stands; the upload needs the storage anyway.
 		const verdict = await this.checkStorageKey(key).catch(() => "ok" as const);
@@ -1056,14 +1084,41 @@ export default class KeyholePlugin extends Plugin {
 		return true;
 	}
 
-	/** Asks once (per vault, synced) whether to place the upload button in the mobile toolbar. */
-	private offerMobileToolbar(): void {
+	/** Asks once (per vault, synced) whether to place the upload button in the mobile toolbar. Returns true if it asked. */
+	private offerMobileToolbar(): boolean {
 		const config = this.coreConfig();
-		if (!config || this.settings.toolbarPrompted || isPlacedAfterAttach(this.toolbarCommands(config))) return;
+		if (!config || this.settings.toolbarPrompted || isPlacedAfterAttach(this.toolbarCommands(config))) return false;
 		new ToolbarPromptModal(this.app, (mode) => void this.setMobileToolbar(mode)).open();
 		this.settings.toolbarPrompted = true;
 		void this.saveData(this.settings);
+		return true;
 	}
+
+	/**
+	 * Asks once (per vault, synced) whether to turn on "Store each file only once" (see
+	 * shouldOfferDedup): it is off by default, and only the user knows whether every device runs
+	 * 0.12 or later. A vault that has it on already is never asked, also not after turning it off.
+	 */
+	private async offerDedup(otherDialog: boolean): Promise<void> {
+		const s = this.settings;
+		if (s.dedupUploads && !s.dedupOffered) {
+			s.dedupOffered = true;
+			await this.saveData(s);
+			return;
+		}
+		const keyMissing = s.e2eEnabled && !this.keyMatches;
+		if (!shouldOfferDedup({ storageUsable: this.secretUsable(), keyMissing, dedupOn: s.dedupUploads, offered: s.dedupOffered, otherDialog })) return;
+		// Asked once, whatever the answer (also if the dialog is just closed).
+		s.dedupOffered = true;
+		await this.saveData(s);
+		if (!(await this.askDedup())) return;
+		this.settings.dedupUploads = true;
+		await this.saveSettings();
+		new Notice(t("dedupOffer.turnedOn"), 10000);
+	}
+
+	/** Asks whether to turn on "Store each file only once"; true for "Turn on". Opens a dialog; replaced in tests. */
+	askDedup: () => Promise<boolean> = () => new Promise((resolve) => new DedupOfferModal(this.app, resolve).open());
 
 	/** Rendering errors can come in bursts (one per embed); show at most one notice every few seconds. */
 	private reportError(message: string): void {
@@ -1107,6 +1162,39 @@ class SameVaultModal extends Modal {
 	onClose(): void {
 		this.contentEl.empty();
 		if (!this.answered) this.onAnswer("decline");
+	}
+}
+
+/** Asked once per vault: turn on "Store each file only once"? Closing it counts as "leave it off": nothing changes. */
+class DedupOfferModal extends Modal {
+	private answered = false;
+
+	constructor(
+		app: App,
+		private readonly onAnswer: (turnOn: boolean) => void,
+	) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.setTitle(t("dedupOffer.title"));
+		this.contentEl.createEl("p", { text: t("dedupOffer.text") });
+		// When it is safe is the sentence that matters: plain text, not the small print.
+		this.contentEl.createEl("p", { text: t("dedupOffer.detail") });
+		this.contentEl.createEl("p", { cls: "setting-item-description", text: t("dedupOffer.hint") });
+		const answer = (turnOn: boolean) => () => {
+			this.answered = true;
+			this.onAnswer(turnOn);
+			this.close();
+		};
+		new Setting(this.contentEl)
+			.addButton((b) => b.setButtonText(t("dedupOffer.off")).onClick(answer(false)))
+			.addButton((b) => b.setButtonText(t("dedupOffer.on")).setCta().onClick(answer(true)));
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+		if (!this.answered) this.onAnswer(false);
 	}
 }
 

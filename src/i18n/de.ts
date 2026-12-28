@@ -31,7 +31,7 @@ export const de: Record<TextKey, string> = {
 	"upload.sizeMismatch": "der Speicher zeigt die Datei mit {actual} statt {expected} Bytes an",
 	"notice.secretIsVaultKey": "Das sieht nach deinem Verschlüsselungsschlüssel aus (keyhole-key-v1:…), nicht nach dem Secret des Speichers. Der Verschlüsselungsschlüssel gehört unter „Verschlüsselung“; hierher gehört der Secret Access Key oder das Token deines Speicheranbieters. Es wurde nichts gespeichert.",
 	"setup.hint.secret": "Keyhole: Auf diesem Gerät fehlt ein passendes Speicher-Secret für diesen Vault (noch keins gespeichert oder eins für eine andere Adresse). Speichere es unter Einstellungen → Keyhole → Speicher.",
-	"setup.hint.key": "Keyhole: Dieser Vault nutzt Verschlüsselung, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn unter Einstellungen → Keyhole → Verschlüsselung → „Ich habe schon einen Schlüssel“ ein.",
+	"setup.hint.key": "Keyhole: Dieser Vault nutzt Verschlüsselung, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn unter Einstellungen → Keyhole → Verschlüsselung ein.",
 	"notice.pasteFirst": "Keyhole: Füge zuerst den Wert ein.",
 	"notice.secretSaved": "Keyhole: Auf diesem Gerät gespeichert.",
 	"notice.testing": "Keyhole: Teste die Verbindung …",
@@ -69,6 +69,8 @@ export const de: Record<TextKey, string> = {
 
 	"storage.noSecret": "Auf diesem Gerät fehlt noch: {what}. Trage es in den Keyhole-Einstellungen ein.",
 	"e2e.noKey": "Diese Datei ist verschlüsselt, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn in den Keyhole-Einstellungen unter „Verschlüsselung“ ein.",
+	"e2e.noKeyUpload": "Dieser Vault nutzt Verschlüsselung, und auf diesem Gerät fehlt noch der Schlüssel. Trage ihn in den Keyhole-Einstellungen unter „Verschlüsselung“ ein.",
+	"e2e.learned": "Dieser Vault nutzt Verschlüsselung. Das hat dieses Gerät erst jetzt aus deinem Speicher erfahren. Es wurde nichts hochgeladen; versuch es noch einmal.",
 	"e2e.wrongKey": "Entschlüsseln nicht möglich: Der Schlüssel auf diesem Gerät passt nicht, oder die Datei wurde im Speicher verändert oder beschädigt.",
 	"e2e.notEncrypted": "Entschlüsseln nicht möglich: Die gespeicherte Datei ist keine von Keyhole verschlüsselte Datei.",
 	"e2e.setup.title": "Ende-zu-Ende-Verschlüsselung einrichten",
@@ -232,6 +234,15 @@ export const de: Record<TextKey, string> = {
 	"vault.blocked.folder": "Dieser Ordner im Speicher gehört zu einem anderen Vault. Wähle für diesen Vault einen anderen Ordner (Einstellungen → Keyhole → Ordner im Speicher). Bis dahin lädt Keyhole dort nichts hoch, merkt nichts vor und löscht nichts; bestehende Links werden weiter angezeigt. Versehentlich so geantwortet? Teste die Verbindung, dann fragt Keyhole noch einmal.",
 	"vault.blocked.bucket": "Die oberste Ebene dieses Speichers gehört zu einem anderen Vault, deshalb kann dieser Vault den Speicher nicht nutzen, weder auf oberster Ebene noch in einem Ordner. Nimm für diesen Vault einen eigenen Bucket (oder eigene Zugangsdaten). Bis dahin lädt Keyhole dort nichts hoch, merkt nichts vor und löscht nichts; bestehende Links werden weiter angezeigt. Versehentlich so geantwortet? Teste die Verbindung, dann fragt Keyhole noch einmal.",
 	"settings.dedup": "Jede Datei nur einmal speichern",
+	"dedupOffer.title": "Jede Datei nur einmal speichern?",
+	"dedupOffer.text":
+		"Keyhole kann eine Datei verlinken, die schon in deinem Speicher liegt, statt sie noch einmal hochzuladen. Dieselbe Datei liegt dann nur einmal dort, egal wie oft du sie hinzufügst: in einem anderen Monat, unter anderem Namen oder von einem anderen Gerät.",
+	"dedupOffer.detail":
+		"Schalte das erst ein, wenn auf jedem Gerät, das diesen Vault nutzt, Keyhole 0.12 oder neuer läuft. Ältere Versionen löschen beim Aufräumen endgültig und wissen nicht, dass eine Datei wieder verlinkt wurde.",
+	"dedupOffer.hint": "Ändern kannst du das jederzeit in den Einstellungen unter Uploads.",
+	"dedupOffer.on": "Einschalten",
+	"dedupOffer.off": "Aus lassen",
+	"dedupOffer.turnedOn": "Keyhole: Ab jetzt wird jede Datei nur einmal gespeichert. Wenn deine Plugin-Einstellungen nicht synchronisiert werden, schalte es auch auf deinen anderen Geräten ein.",
 	"settings.dedup.desc":
 		"Vor dem Hochladen fragt Keyhole den Speicher, ob dieselbe Datei schon dort liegt (aus einem anderen Monat, unter anderem Namen oder von einem anderen Gerät), und verlinkt dann diese. Dafür legt es pro Datei einen kleinen Zeiger im Ordner „index“ ab. Die Dateien behalten ihre lesbaren Namen. Klappt die Abfrage nicht, wird die Datei einfach hochgeladen. Standardmäßig aus: Schalte es erst ein, wenn alle Geräte Keyhole 0.12 oder neuer haben. Ältere Versionen kennen das nicht, und ihr „Speicher aufräumen“ löscht endgültig; es könnte also eine Datei anbieten, die eine Notiz auf einem neueren Gerät gerade wieder verlinkt hat.",
 	"settings.alias": "Speichername in Links",

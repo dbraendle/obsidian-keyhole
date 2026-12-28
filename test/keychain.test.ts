@@ -10,7 +10,7 @@ import {
 	type Keychain,
 } from "../src/keychain";
 import { E2E_KEY_ID, HTTP_SECRET_ID, S3_SECRET_ID } from "../src/secrets";
-import { setupOffer, type SetupState } from "../src/setup-rules";
+import { setupOffer, shouldOfferDedup, type DedupOfferState, type SetupState } from "../src/setup-rules";
 
 /** A keychain as on a phone: one for all vaults. Ids are checked like Obsidian does. */
 class MemoryKeychain implements Keychain {
@@ -182,5 +182,25 @@ describe("set-up guide on its own", () => {
 	it("does nothing when all is there or the guide was shown here", () => {
 		expect(setupOffer({ ...base, secretMissing: false })).toBe("none");
 		expect(setupOffer({ ...base, seenHere: true })).toBe("none");
+	});
+});
+
+describe("asking to store each file only once", () => {
+	const base: DedupOfferState = { storageUsable: true, keyMissing: false, dedupOn: false, offered: false, otherDialog: false };
+
+	it("asks a vault that has it off and was not asked before", () => {
+		expect(shouldOfferDedup(base)).toBe(true);
+	});
+
+	it("asks once per vault, and never a vault that has it on", () => {
+		expect(shouldOfferDedup({ ...base, offered: true })).toBe(false);
+		expect(shouldOfferDedup({ ...base, dedupOn: true })).toBe(false);
+	});
+
+	it("waits for the next start while this device cannot use the storage or another dialog is open", () => {
+		expect(shouldOfferDedup({ ...base, storageUsable: false })).toBe(false);
+		expect(shouldOfferDedup({ ...base, otherDialog: true })).toBe(false);
+		// A device that lacks the vault's encryption key uploads nothing yet, and is told that instead.
+		expect(shouldOfferDedup({ ...base, keyMissing: true })).toBe(false);
 	});
 });

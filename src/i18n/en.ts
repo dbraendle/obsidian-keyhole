@@ -35,7 +35,7 @@ export const en = {
 	"upload.sizeMismatch": "the storage shows the file with {actual} bytes instead of {expected}",
 	"notice.secretIsVaultKey": "This looks like your encryption key (keyhole-key-v1:…), not the storage's secret. The encryption key belongs under Encryption; here goes the secret access key or token from your storage provider. Nothing was saved.",
 	"setup.hint.secret": "Keyhole: this device has no usable storage secret for this vault (none saved yet, or one for another address). Open Settings → Keyhole → Storage to save it.",
-	"setup.hint.key": "Keyhole: this vault uses encryption, and this device does not have the key yet. Add it under Settings → Keyhole → Encryption → \"I already have a key\".",
+	"setup.hint.key": "Keyhole: this vault uses encryption, and this device does not have the key yet. Add it under Settings → Keyhole → Encryption.",
 	"notice.pasteFirst": "Keyhole: paste the value first.",
 	"notice.secretSaved": "Keyhole: saved on this device.",
 	"notice.testing": "Keyhole: testing connection…",
@@ -77,6 +77,8 @@ export const en = {
 	// Storage errors
 	"storage.noSecret": "No {what} on this device yet. Add it in the Keyhole settings.",
 	"e2e.noKey": "This file is encrypted, and this device does not have the encryption key yet. Add it in the Keyhole settings under Encryption.",
+	"e2e.noKeyUpload": "This vault uses encryption, and this device does not have the encryption key yet. Add it in the Keyhole settings under Encryption.",
+	"e2e.learned": "This vault uses encryption, which this device has only just learned from your storage. Nothing was uploaded; try again.",
 	"e2e.wrongKey": "Cannot decrypt: the key on this device does not fit, or the file was changed or damaged in the storage.",
 	"e2e.notEncrypted": "Cannot decrypt: the stored file is not a Keyhole-encrypted file.",
 	"e2e.setup.title": "Set up end-to-end encryption",
@@ -241,6 +243,15 @@ export const en = {
 	"vault.blocked.folder": "This folder in storage belongs to another vault. Choose another folder for this vault (Settings → Keyhole → Folder in storage). Until then Keyhole uploads, marks and deletes nothing there; existing links still show. Answered by mistake? Test the connection to be asked again.",
 	"vault.blocked.bucket": "The top level of this storage belongs to another vault, so this vault cannot use this storage, neither at the top level nor in a folder. Use a bucket (or credentials) of its own for this vault. Until then Keyhole uploads, marks and deletes nothing there; existing links still show. Answered by mistake? Test the connection to be asked again.",
 	"settings.dedup": "Store each file only once",
+	"dedupOffer.title": "Store each file only once?",
+	"dedupOffer.text":
+		"Keyhole can link a file that is already in your storage instead of uploading it again. The same file is then stored once, however often you add it: in another month, under another name or from another device.",
+	"dedupOffer.detail":
+		"Only turn it on when every device that uses this vault runs Keyhole 0.12 or later. Older versions delete for good when they clean up, and they do not know that a file was linked again.",
+	"dedupOffer.hint": "You can change this at any time in the settings under Uploads.",
+	"dedupOffer.on": "Turn on",
+	"dedupOffer.off": "Leave it off",
+	"dedupOffer.turnedOn": "Keyhole: each file is stored only once from now on. If your plugin settings do not sync, turn it on on your other devices too.",
 	"settings.dedup.desc":
 		"Before uploading, Keyhole asks the storage whether the same file is already there (uploaded in another month, under another name or from another device) and links that one instead. For this it keeps a small pointer per file in the folder \"index\". Files keep their readable names. If the look-up fails, the file is simply uploaded. Off by default: turn it on only once every device runs Keyhole 0.12 or later. Older versions do not know about this, and their \"Clean up storage\" deletes for good, so it could offer a file that a note on a newer device has just linked again.",
 	"settings.alias": "Storage name in links",

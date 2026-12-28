@@ -21,6 +21,8 @@ export interface KeyholeSettings {
 	keyPrefix: string;
 	/** Link a file that is in the storage already instead of uploading it again (see src/dedup.ts). */
 	dedupUploads: boolean;
+	/** The question whether to turn `dedupUploads` on was asked for this vault (once; synced like the answer). */
+	dedupOffered: boolean;
 
 	s3Endpoint: string;
 	s3Region: string;
@@ -88,6 +90,7 @@ export const DEFAULT_SETTINGS: KeyholeSettings = {
 	// for good, so a file linked again this way could be offered there. Turn on once every
 	// device runs 0.12 or later.
 	dedupUploads: false,
+	dedupOffered: false,
 
 	s3Endpoint: "",
 	s3Region: "auto",
