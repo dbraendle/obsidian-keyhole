@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.2
+
+- **Keyhole no longer works from an old copy of the vault file, a mark for deletion or a pointer.** It read them like uploads, through Obsidian's cache for web requests. The Keyhole server declares every file unchanging, and other storage is kept for a while by its date alone, so the answer could be what the file held earlier. A device could miss encryption that was turned on elsewhere after it first read the vault file, and "Delete marked files" could delete a file that another device had protected since this device last read its mark (reproduced only by putting the old mark into the cache on purpose, but a deleted file is gone). Everything that can change in the storage is now always read fresh; uploads never change and are read as before. This closes the gap named under 0.12.1. Tested on desktop with the Keyhole server and with imitated S3 headers; not yet on phones or against a real S3 service.
+
 ## 0.12.1
 
 - Keyhole asks once per vault whether to turn on "Store each file only once": after the update (at the next start, or at once when Obsidian updates the plugin while it runs), or the start after the set-up guide, never together with another question. It stays off by default because Keyhole cannot see whether a device with 0.11 is still around; the question says when it is safe (every device on 0.12 or later) and turns it on with one tap. "Leave it off" changes nothing and is not asked again; the setting is under Uploads. A vault that has it on already is not asked.

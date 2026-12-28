@@ -205,7 +205,7 @@ export async function unmarkIfMarked(backend: StorageBackend, key: string): Prom
 	if (!markKey) return false;
 	let data: ArrayBuffer;
 	try {
-		data = await backend.get(markKey);
+		data = await backend.getFresh(markKey);
 	} catch (err) {
 		const status = statusOf(err);
 		if (status === 404 || status === 403) return false;
@@ -223,7 +223,9 @@ export async function unmarkIfMarked(backend: StorageBackend, key: string): Prom
  */
 export async function markState(backend: StorageBackend, markKey: string): Promise<"marked" | "kept" | "newer" | "none"> {
 	try {
-		const data = await backend.get(markKey);
+		// A mark is deleted and written over by other devices: what decides about deleting a file
+		// for good must be the mark as it is now, never a copy this device read earlier.
+		const data = await backend.getFresh(markKey);
 		if (isKeptMark(data)) return "kept";
 		return isNewerMark(data) ? "newer" : "marked";
 	} catch (err) {

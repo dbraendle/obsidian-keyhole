@@ -124,7 +124,7 @@ export class ContentIndex {
 
 	/** The target of a pointer if it may be followed, else null. */
 	private async verified(backend: StorageBackend, key: string, id: string, vaultKey: Uint8Array<ArrayBuffer> | null): Promise<string | null> {
-		const pointer = parsePointer(new TextDecoder().decode(await backend.get(key)));
+		const pointer = parsePointer(new TextDecoder().decode(await backend.getFresh(key)));
 		const prefix = normalizePrefix(this.prefix());
 		// Only ever lead to a Keyhole upload of this vault, never to a pointer, a mark or other files.
 		if (!pointer || !isUploadKey(pointer.target, prefix)) return null;
@@ -192,7 +192,7 @@ export async function recentlyUsedKeys(backend: StorageBackend, objects: StoredO
 	const recent = objects.filter((o) => isPointerKey(o.key, prefix) && (o.lastModified === 0 || o.lastModified >= cutoff));
 	const out = new Set<string>();
 	await runLimited(recent, 4, async (o) => {
-		const pointer = parsePointer(new TextDecoder().decode(await backend.get(o.key)));
+		const pointer = parsePointer(new TextDecoder().decode(await backend.getFresh(o.key)));
 		// A recent pointer that cannot be read as one leaves its file unknown: fail, don't guess.
 		if (!pointer) throw new Error(`Unreadable pointer ${o.key}`);
 		out.add(pointer.target);

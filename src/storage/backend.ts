@@ -11,7 +11,16 @@ export interface StorageBackend {
 	 * can do this have it; large files go through put() everywhere else.
 	 */
 	putLarge?(key: string, data: ByteSource, contentType: string): Promise<void>;
+	/** Reads an upload. Uploads never change (one key, one content), so the answer may come from a cache. */
 	get(key: string): Promise<ArrayBuffer>;
+	/**
+	 * Reads an object that can change in the storage (the vault file, marks, pointers) and never
+	 * takes a cached answer for it. Web requests go through the app's HTTP cache, and a storage
+	 * may declare its files unchanging (the Keyhole server does, for a year; others are kept for a
+	 * while by their date alone), so `get` can return what the object held earlier, or an object
+	 * that is gone. Whatever decides about encrypting, deleting or linking is read with this.
+	 */
+	getFresh(key: string): Promise<ArrayBuffer>;
 	/**
 	 * A short-lived URL a media element can load directly (for streaming audio and
 	 * video without downloading the whole file first). Null if the backend cannot do it.
@@ -136,3 +145,9 @@ export function describeStatus(status: number): string {
 }
 
 export const TEST_KEY = "keyhole-connection-test.txt";
+
+/**
+ * Request headers that make the app's HTTP cache fetch the object anew instead of answering from
+ * a stored copy (and store the new one). `no-cache` does that; `no-store` does not.
+ */
+export const FRESH_HEADERS: Readonly<Record<string, string>> = { "Cache-Control": "no-cache", Pragma: "no-cache" };

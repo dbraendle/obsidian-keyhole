@@ -94,7 +94,8 @@ function statusOf(err: unknown): number | undefined {
 export async function readVaultFile(backend: StorageBackend, prefix: string): Promise<VaultFileRead> {
 	let data: ArrayBuffer;
 	try {
-		data = await backend.get(vaultFileKey(prefix));
+		// The file changes (a device adds the vault's id, later the key's fingerprint): never a cached copy.
+		data = await backend.getFresh(vaultFileKey(prefix));
 	} catch (err) {
 		const status = statusOf(err);
 		if (status === 404 || status === 403) return { state: "missing" };

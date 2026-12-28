@@ -16,6 +16,15 @@ export class MemoryBackend implements StorageBackend {
 	refuse?: (op: "get" | "put" | "list" | "delete", key: string) => number | "offline" | undefined;
 	/** Every call made, as "op key". */
 	readonly calls: string[] = [];
+	/**
+	 * Imitates the app's HTTP cache in front of the storage: with `caching` on, `get` answers a
+	 * key from the copy this device read before (also after the object changed or went away), and
+	 * only `getFresh` asks the storage and renews that copy. Change the storage "from another
+	 * device" with `changeElsewhere` / `deleteElsewhere`; this device's own `put` and `delete`
+	 * drop its copy, as a browser cache does.
+	 */
+	caching = false;
+	private readonly cached = new Map<string, ArrayBuffer>();
 
 	private check(op?: "get" | "put" | "list" | "delete", key = ""): void {
 		if (op) this.calls.push(`${op} ${key}`);
@@ -26,13 +35,35 @@ export class MemoryBackend implements StorageBackend {
 	}
 	async put(key: string, data: ArrayBuffer): Promise<void> {
 		this.check("put", key);
+		this.cached.delete(key);
 		this.objects.set(key, { data: data.slice(0), lastModified: this.now });
 	}
 	async get(key: string): Promise<ArrayBuffer> {
 		this.check("get", key);
+		const copy = this.caching ? this.cached.get(key) : undefined;
+		return copy ?? this.read(key);
+	}
+	async getFresh(key: string): Promise<ArrayBuffer> {
+		this.check("get", key);
+		return this.read(key);
+	}
+	/** Asks the storage itself, and renews (or drops) this device's cached copy. */
+	private read(key: string): ArrayBuffer {
 		const o = this.objects.get(key);
-		if (!o) throw Object.assign(new Error("not found"), { status: 404 });
+		if (!o) {
+			this.cached.delete(key);
+			throw Object.assign(new Error("not found"), { status: 404 });
+		}
+		if (this.caching) this.cached.set(key, o.data);
 		return o.data;
+	}
+	/** Another device writes the object: this device's cached copy stays as it was. */
+	changeElsewhere(key: string, data: ArrayBuffer, lastModified = this.objects.get(key)?.lastModified ?? this.now): void {
+		this.objects.set(key, { data: data.slice(0), lastModified });
+	}
+	/** Another device deletes the object: this device's cached copy stays. */
+	deleteElsewhere(key: string): void {
+		this.objects.delete(key);
 	}
 	async streamUrl(): Promise<string | null> {
 		return null;
@@ -55,6 +86,7 @@ export class MemoryBackend implements StorageBackend {
 	}
 	async delete(key: string): Promise<void> {
 		this.check("delete", key);
+		this.cached.delete(key);
 		this.objects.delete(key);
 	}
 	text(key: string): string | undefined {

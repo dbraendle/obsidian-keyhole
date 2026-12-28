@@ -309,6 +309,24 @@ describe("a device whose settings did not sync, in a vault that uses encryption"
 		expect(await keyForUploads(plugin)).toEqual(key);
 	});
 
+	it("sees encryption that was turned on elsewhere after this device first read the vault file (never a cached copy)", async () => {
+		const backend = new MemoryBackend();
+		// The app's HTTP cache in front of the storage: a plain read would keep answering with the first copy.
+		backend.caching = true;
+		await writeVaultFile(backend, "v/", { vaultId: A });
+		const { plugin } = device(backend);
+		expect(await plugin.checkLocation()).toBe("ok");
+		expect(plugin.settings.e2eEnabled).toBe(false);
+		// Another device turns encryption on: the file now names the key's fingerprint.
+		const fingerprint = await keyFingerprint(generateVaultKey());
+		backend.changeElsewhere("v/keyhole-vault.json", bytes(`{"format":"keyhole-vault-v1","vaultId":"${A}","e2eFingerprint":"${fingerprint}"}\n`));
+		// Next session on this device (or after a settings change): the check reads the file as it is now.
+		expect(await plugin.checkLocation(true)).toBe("ok");
+		expect(plugin.settings.e2eFingerprint).toBe(fingerprint);
+		expect(plugin.settings.e2eEnabled).toBe(true);
+		await expect(keyForUploads(plugin)).rejects.toThrow(t("e2e.noKeyUpload"));
+	});
+
 	it("leaves a device alone that knows the key and has encryption switched off on purpose", async () => {
 		const backend = new MemoryBackend();
 		const fingerprint = await keyFingerprint(generateVaultKey());

@@ -1,4 +1,4 @@
-import { encodeKeyPath, http, serverDate, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
+import { encodeKeyPath, FRESH_HEADERS, http, serverDate, StorageError, TEST_KEY, type StorageBackend, type StoredObject } from "./backend";
 import { parseDavList, parseKeyholeList } from "./listing";
 import { signKey } from "./keyhole-sign";
 import { isLocalHost } from "./s3";
@@ -91,10 +91,16 @@ export class HttpBackend implements StorageBackend {
 	}
 
 	async get(key: string): Promise<ArrayBuffer> {
-		const res = await http(
-			{ url: this.url(key), method: "GET", headers: { Authorization: this.authHeader } },
-			t("storage.downloadFailed"),
-		);
+		return this.read(key, false);
+	}
+
+	async getFresh(key: string): Promise<ArrayBuffer> {
+		return this.read(key, true);
+	}
+
+	private async read(key: string, fresh: boolean): Promise<ArrayBuffer> {
+		const headers = { Authorization: this.authHeader, ...(fresh ? FRESH_HEADERS : {}) };
+		const res = await http({ url: this.url(key), method: "GET", headers }, t("storage.downloadFailed"));
 		return res.arrayBuffer;
 	}
 
@@ -198,7 +204,7 @@ export class HttpBackend implements StorageBackend {
 	async test(): Promise<void> {
 		const body = new TextEncoder().encode(`Keyhole connection test ${new Date().toISOString()}\n`);
 		await this.put(TEST_KEY, body.buffer, "text/plain");
-		const back = await this.get(TEST_KEY);
+		const back = await this.getFresh(TEST_KEY);
 		if (back.byteLength !== body.byteLength) throw new StorageError(t("storage.readBackMismatch"));
 	}
 }
