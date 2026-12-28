@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isUploadKey } from "../src/link";
 import {
 	isKeptMark,
+	isNewerMark,
 	listMarks,
 	mark,
 	markKeyOf,
@@ -377,6 +378,32 @@ describe("credentials that may read and write but not delete (Codex, beta.8)", (
 		expect(isKeptMark(bytes(`keyhole-removed-v1\n${KEY}\n`))).toBe(false);
 		expect(isKeptMark(bytes("mark"))).toBe(false);
 		expect(isKeptMark(bytes(`something-else\n${KEY}\nkept\n`))).toBe(false);
+	});
+
+	it("tells a mark in a later format from a plain, an empty and a damaged one", () => {
+		expect(isNewerMark(bytes(`keyhole-removed-v2\n${KEY}\n`))).toBe(true);
+		expect(isNewerMark(bytes(`keyhole-removed-v10\n${KEY}\nkept\n`))).toBe(true);
+		expect(isNewerMark(bytes(`keyhole-removed-v1\n${KEY}\n`))).toBe(false);
+		expect(isNewerMark(bytes(`keyhole-removed-v1\n${KEY}\nkept\n`))).toBe(false);
+		// No header of the family at all: a plain mark, as before.
+		expect(isNewerMark(bytes(""))).toBe(false);
+		expect(isNewerMark(bytes("mark"))).toBe(false);
+	});
+
+	it("a mark in a later format is not for this version to read, but is taken back like any mark", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(KEY, bytes("photo"));
+		await backend.put(MARK, bytes(`keyhole-removed-v2\n${KEY}\nsomething new\n`));
+		expect(await markState(backend, MARK)).toBe("newer");
+		// A device that may not delete writes a kept mark over it: "no mark" in every version.
+		denyDeletes(backend);
+		expect(await takeBackMark(backend, KEY)).toBe("kept");
+		expect(backend.text(MARK)).toBe(`keyhole-removed-v1\n${KEY}\nkept\n`);
+		// A device that may delete removes it.
+		backend.refuse = undefined;
+		await backend.put(MARK, bytes(`keyhole-removed-v2\n${KEY}\n`));
+		expect(await unmarkIfMarked(backend, KEY)).toBe(true);
+		expect(await markState(backend, MARK)).toBe("none");
 	});
 
 	it("reject when the storage refuses both deleting and writing the mark, and when it cannot be reached", async () => {

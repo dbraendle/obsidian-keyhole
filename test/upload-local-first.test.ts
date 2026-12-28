@@ -419,6 +419,34 @@ describe("confirming an upload", () => {
 		await expect(confirmStored(backend, "2026/12/a.txt", 3, [0])).rejects.toThrow(/offline/);
 	});
 
+	it("takes a storage that cannot list at its word: the upload it accepted stands", async () => {
+		// 403: S3 credentials without s3:ListBucket, or allowed to list the vault's folder only.
+		// 405, 501: a WebDAV server without PROPFIND (plain nginx).
+		for (const status of [403, 405, 501]) {
+			const backend = new MemoryBackend();
+			backend.refuse = (op) => (op === "list" ? status : undefined);
+			await backend.put("2026/12/a.txt", bytes("12345"));
+			await expect(confirmStored(backend, "2026/12/a.txt", 5, [0])).resolves.toBeUndefined();
+		}
+		// Any other failure of the listing confirms nothing.
+		for (const status of [401, 500, 503]) {
+			const backend = new MemoryBackend();
+			backend.refuse = (op) => (op === "list" ? status : undefined);
+			await backend.put("2026/12/a.txt", bytes("12345"));
+			await expect(confirmStored(backend, "2026/12/a.txt", 5, [0])).rejects.toThrow(/refused/);
+		}
+	});
+
+	it("uploads with credentials that may put and get but not list, also with a look-up for the same file", async () => {
+		for (const dedupUploads of [false, true]) {
+			const env = setup({ "Note.md": "" }, { dedupUploads });
+			// Listing is allowed for exactly the vault's folder, as some S3 policies have it; here: never.
+			env.backend.refuse = (op) => (op === "list" ? 403 : undefined);
+			const stored = await env.uploader.store(pdf(), "doc.pdf");
+			expect(new TextDecoder().decode(await env.backend.get(stored.ref.key))).toBe("%PDF-1.7 a document");
+		}
+	});
+
 	it("asks again when the storage lists a new object a moment late", async () => {
 		const backend = new MemoryBackend();
 		await backend.put("2026/12/a.txt", bytes("123"));

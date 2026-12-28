@@ -3,7 +3,8 @@
  *
  *   {prefix}keyhole-vault.json   {"format":"keyhole-vault-v1","vaultId":"<16 hex>","e2eFingerprint":"<16 hex>"}
  *
- * Both fields are optional: a reader accepts a file with either, both or neither of them.
+ * Both fields are optional: a reader accepts a file with either, both or neither of them, and
+ * with fields it does not know, which it keeps when it rewrites the file.
  *
  * - `vaultId` names the vault that uses this folder: the random id from the (synced) settings
  *   (see keychain.ts and vault-identity.ts). It tells "the same vault, set up on another device"
@@ -40,10 +41,15 @@ export function vaultFileKey(prefix: string): string {
 export interface VaultFile {
 	vaultId?: string;
 	e2eFingerprint?: string;
+	/**
+	 * Fields this version does not know (a later version may add some to the same format). They
+	 * mean nothing here, but are written back as they were whenever the file is rewritten.
+	 */
+	extra?: Record<string, unknown>;
 }
 
 export function encodeVaultFile(file: VaultFile): string {
-	return `${JSON.stringify({ format: FORMAT, vaultId: file.vaultId, e2eFingerprint: file.e2eFingerprint })}\n`;
+	return `${JSON.stringify({ format: FORMAT, vaultId: file.vaultId, e2eFingerprint: file.e2eFingerprint, ...file.extra })}\n`;
 }
 
 /**
@@ -58,9 +64,10 @@ export function parseVaultFile(text: string): VaultFile | null {
 		return null;
 	}
 	if (typeof data !== "object" || data === null) return null;
-	const { format, vaultId, e2eFingerprint } = data as { format?: unknown; vaultId?: unknown; e2eFingerprint?: unknown };
+	const { format, vaultId, e2eFingerprint, ...rest } = data as { format?: unknown; vaultId?: unknown; e2eFingerprint?: unknown } & Record<string, unknown>;
 	if (format !== FORMAT) return null;
 	const file: VaultFile = {};
+	if (Object.keys(rest).length) file.extra = rest;
 	if (vaultId !== undefined) {
 		if (typeof vaultId !== "string" || !ID_RE.test(vaultId)) return null;
 		file.vaultId = vaultId;
@@ -123,7 +130,8 @@ export async function updateVaultFile(
 		return "conflict";
 	}
 	if (add.vaultId && file.vaultId && !isOurs(file.vaultId)) return "conflict";
-	const next: VaultFile = { vaultId: file.vaultId ?? add.vaultId, e2eFingerprint: fingerprint ?? add.e2eFingerprint };
+	// Whatever else the file holds stays in it (see VaultFile.extra).
+	const next: VaultFile = { ...file, vaultId: file.vaultId ?? add.vaultId, e2eFingerprint: fingerprint ?? add.e2eFingerprint };
 	if (read.state === "found" && next.vaultId === file.vaultId && next.e2eFingerprint === fingerprint) return "unchanged";
 	await writeVaultFile(backend, prefix, next);
 	return "written";

@@ -26,8 +26,10 @@ describe("vault file", () => {
 		// Files written by 0.12.0-beta.10 (fingerprint only) and a file naming nothing yet.
 		expect(parseVaultFile('{"format":"keyhole-vault-v1","e2eFingerprint":"0123456789abcdef"}\n')).toEqual({ e2eFingerprint: "0123456789abcdef" });
 		expect(parseVaultFile('{"format":"keyhole-vault-v1"}')).toEqual({});
-		// Fields this version does not know are ignored.
-		expect(parseVaultFile('{"format":"keyhole-vault-v1","vaultId":"fedcba9876543210","later":1}')).toEqual({ vaultId: "fedcba9876543210" });
+		// Fields this version does not know mean nothing here, but are kept for writing back.
+		const later = parseVaultFile('{"format":"keyhole-vault-v1","vaultId":"fedcba9876543210","later":1}');
+		expect(later).toEqual({ vaultId: "fedcba9876543210", extra: { later: 1 } });
+		expect(encodeVaultFile(later ?? {})).toBe('{"format":"keyhole-vault-v1","vaultId":"fedcba9876543210","later":1}\n');
 		expect(parseVaultFile("")).toBeNull();
 		expect(parseVaultFile("null")).toBeNull();
 		expect(parseVaultFile('{"format":"keyhole-vault-v2","e2eFingerprint":"0123456789abcdef"}')).toBeNull();
@@ -90,6 +92,15 @@ describe("updating the vault file", () => {
 		await writeVaultFile(backend, "v/", { e2eFingerprint: FP });
 		expect(await updateVaultFile(backend, "v/", { vaultId: A }, isA)).toBe("written");
 		expect(await readVaultFile(backend, "v/")).toEqual({ state: "found", file: { vaultId: A, e2eFingerprint: FP } });
+	});
+
+	it("keeps the fields a later version added when it adds what is missing", async () => {
+		const backend = new MemoryBackend();
+		await backend.put(vaultFileKey("v/"), bytes(`{"format":"keyhole-vault-v1","vaultId":"${A}","layout":{"kind":"flat"},"since":"0.13"}\n`));
+		expect(await updateVaultFile(backend, "v/", { vaultId: A, e2eFingerprint: FP }, isA)).toBe("written");
+		expect(backend.text(vaultFileKey("v/"))).toBe(`{"format":"keyhole-vault-v1","vaultId":"${A}","e2eFingerprint":"${FP}","layout":{"kind":"flat"},"since":"0.13"}\n`);
+		// Nothing left to add: the file is not rewritten.
+		expect(await updateVaultFile(backend, "v/", { vaultId: A, e2eFingerprint: FP }, isA)).toBe("unchanged");
 	});
 
 	it("never writes over another key or another vault's id", async () => {

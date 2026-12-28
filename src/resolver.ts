@@ -80,6 +80,14 @@ export class Resolver {
 		return pending;
 	}
 
+	/**
+	 * A file is shown without being loaded (a file card: name and download button). It counts as
+	 * used all the same: a note on this device shows it.
+	 */
+	shown(ref: KeyholeRef): void {
+		this.used(ref.key);
+	}
+
 	/** The file itself, e.g. to hand it to pdf.js or the share sheet. */
 	async blob(ref: KeyholeRef): Promise<Blob> {
 		await this.blobUrl(ref);

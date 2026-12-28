@@ -20,6 +20,10 @@
  * the same key, a third line `kept`. A kept mark counts as no mark; "Delete marked files"
  * removes it with its own rights. Marking the file again writes over it with a plain mark.
  *
+ * The first line of a mark names its format (`keyhole-removed-v1`). A mark whose first line
+ * names a later one (`keyhole-removed-v2` …) may say something this version cannot read, so
+ * its file is never deleted here; taking it back works as for any mark.
+ *
  * Only Keyhole uploads are marked (their key has the shape `{prefix}{yyyy}/{mm}/{name}`).
  * A mark's name can never be an upload key: it lies in `removed/`, one level above where
  * uploads put their month folders, and starts with `<yyyy>-`, not with hex digits.
@@ -37,6 +41,8 @@ const LISTING_TTL_MS = 10 * 60 * 1000;
 /** After a failed listing (offline), how long before trying again. */
 const FAILED_LISTING_TTL_MS = 60 * 1000;
 const MARK_HEADER = "keyhole-removed-v1";
+/** What the first line of a mark starts with in every version of the format. */
+const MARK_HEADER_FAMILY = "keyhole-removed-v";
 /** Third line of a mark that a device took back without being allowed to delete it. */
 const KEPT_LINE = "kept";
 /** After a failed sweep (storage not reachable yet, e.g. a VPN still connecting), try again after these delays. */
@@ -126,6 +132,16 @@ export function isKeptMark(data: ArrayBuffer): boolean {
 	return lines[0] === MARK_HEADER && lines[2] === KEPT_LINE;
 }
 
+/**
+ * Whether a mark's text was written in a later format (`keyhole-removed-v2` …). This version
+ * cannot tell what such a mark says, so it never deletes a file for one. A text without any
+ * such header (empty, damaged) is still a plain mark.
+ */
+export function isNewerMark(data: ArrayBuffer): boolean {
+	const header = new TextDecoder().decode(data).split("\n")[0] ?? "";
+	return header.startsWith(MARK_HEADER_FAMILY) && header !== MARK_HEADER;
+}
+
 /** Marks a file for deletion. Writing the mark again (marked twice, or over a kept mark) only starts its days anew. */
 export async function mark(backend: StorageBackend, key: string): Promise<void> {
 	const markKey = markKeyOf(key);
@@ -161,9 +177,10 @@ export async function takeBackMark(backend: StorageBackend, key: string): Promis
 		if (status === 404) return "none";
 		if (status === undefined) throw err;
 	}
-	// Refused (403, 405 …). Taken back like this before: nothing to write.
+	// Refused (403, 405 …). Taken back like this before: nothing to write. A mark in a later
+	// format is written over like a plain one: a kept mark says "no mark" in every version.
 	const state = await markState(backend, markKey).catch(() => "marked" as const);
-	if (state !== "marked") return state === "kept" ? "kept" : "none";
+	if (state === "kept" || state === "none") return state;
 	try {
 		await backend.put(markKey, markText(key, true), "text/plain");
 		return "kept";
@@ -201,11 +218,14 @@ export async function unmarkIfMarked(backend: StorageBackend, key: string): Prom
 
 /**
  * What lies at a mark's key right now (read, not listed: cheap on every backend): a mark, a
- * mark taken back ("kept"), or nothing.
+ * mark taken back ("kept"), a mark in a later format ("newer": not for this version to act
+ * on), or nothing.
  */
-export async function markState(backend: StorageBackend, markKey: string): Promise<"marked" | "kept" | "none"> {
+export async function markState(backend: StorageBackend, markKey: string): Promise<"marked" | "kept" | "newer" | "none"> {
 	try {
-		return isKeptMark(await backend.get(markKey)) ? "kept" : "marked";
+		const data = await backend.get(markKey);
+		if (isKeptMark(data)) return "kept";
+		return isNewerMark(data) ? "newer" : "marked";
 	} catch (err) {
 		if (statusOf(err) === 404) return "none";
 		throw err;
@@ -402,12 +422,12 @@ export class MarkKeeper {
 		if (!markKey) return false;
 		if (this.keptHere.has(key)) {
 			const state = await markState(backend, markKey);
-			if (state !== "marked") {
+			if (state === "kept" || state === "none") {
 				marks.delete(key);
 				if (state === "none") this.keptHere.delete(key);
 				return false;
 			}
-			// Marked again since: take it back again.
+			// Marked again since (in this format or a later one): take it back again.
 			this.keptHere.delete(key);
 		}
 		try {

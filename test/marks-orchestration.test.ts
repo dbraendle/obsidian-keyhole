@@ -162,6 +162,37 @@ describe("deleting marked files: by the age of the mark only", () => {
 		expect(await listMarks(env.backend, "")).toEqual([]);
 	});
 
+	it("leaves a file alone whose mark a later version wrote in a format this one cannot read, and says so", async () => {
+		const env = setup({});
+		const newer = await markedFile(env, "newer", "newer.pdf", 45);
+		const gone = await markedFile(env, "gone", "gone.pdf", 45);
+		const empty = await markedFile(env, "empty", "empty.pdf", 45);
+		// Written over by a later version; the storage's date of the mark stays old.
+		const at = (key: string) => env.backend.objects.get(markKeyOf(key) ?? "");
+		Object.assign(at(newer) ?? {}, { data: bytes(`keyhole-removed-v2\n${newer}\nkeep until 2099\n`) });
+		// A mark without any text is still a mark (a format is only newer if it says so).
+		Object.assign(at(empty) ?? {}, { data: bytes("") });
+		const result = await env.actions.deleteMarked(30);
+		expect(result.deleted).toBe(2);
+		expect(result.failed).toEqual([`${newer} (marked by a newer version of Keyhole; this version leaves the file alone, update Keyhole on this device)`]);
+		expect(env.backend.text(newer)).toBe("newer");
+		expect(env.backend.text(gone)).toBeUndefined();
+		expect(env.backend.text(empty)).toBeUndefined();
+		// Its mark stays for the version that can read it.
+		expect((await listMarks(env.backend, "")).map((m) => m.key)).toEqual([newer]);
+	});
+
+	it("a note here that links a file marked in a later format still takes that mark back", async () => {
+		const key = await keyFor("linked", "linked.pdf");
+		const env = setup({ "Note.md": `![linked.pdf](keyhole://main/${key})` });
+		await markedFile(env, "linked", "linked.pdf", 45);
+		Object.assign(env.backend.objects.get(markKeyOf(key) ?? "") ?? {}, { data: bytes(`keyhole-removed-v2\n${key}\n`) });
+		const result = await env.actions.deleteMarked(30);
+		expect(result).toEqual({ deleted: 0, kept: 1, failed: [] });
+		expect(env.backend.text(key)).toBe("linked");
+		expect(await listMarks(env.backend, "")).toEqual([]);
+	});
+
 	it("deletes nothing when the storage does not tell its time", async () => {
 		const env = setup({});
 		const key = await markedFile(env, "old", "old.pdf", 45);

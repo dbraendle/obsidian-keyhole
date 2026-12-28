@@ -237,6 +237,8 @@ export class Renderer {
 	}
 
 	private renderFileCard(el: HTMLElement, ref: KeyholeRef, label: string): void {
+		// Nothing is loaded for a card, but the note shows the file: a mark for deletion is taken back.
+		this.resolver.shown(ref);
 		setIcon(el.createSpan({ cls: "keyhole-file-icon" }), "file");
 		el.createSpan({ cls: "keyhole-file-name", text: label });
 		const button = el.createEl("button", { text: t("render.download") });

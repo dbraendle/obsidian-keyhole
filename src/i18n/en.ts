@@ -424,6 +424,7 @@ export const en = {
 	"marks.noClock": "Your storage does not tell its time, so Keyhole cannot tell safely how long ago files were marked. Nothing was deleted.",
 	"marks.notUpload": "This file was not uploaded by Keyhole (its storage name has another form), so Keyhole does not mark it. Remove it in your storage yourself if you want to.",
 	"marks.pointerLeft": "a pointer of a deleted file could not be removed; it is tried again next time",
+	"marks.newerFormat": "marked by a newer version of Keyhole; this version leaves the file alone, update Keyhole on this device",
 	"marks.settingsChanged": "Keyhole: the settings changed while the dialog was open (another storage or folder in storage?). Nothing was changed; open it again.",
 	"marks.stuck": "Keyhole: this device could not take back the mark for deletion of \"{name}\" (the storage refused to delete or change it). Another device may delete the file. Check this device's storage permissions, or show the file on a device that may delete.",
 	"settings.tools": "Tools",

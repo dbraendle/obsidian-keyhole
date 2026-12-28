@@ -16,7 +16,7 @@ Keep your Obsidian attachments on storage that belongs to you. Drop or paste a f
 - **Smaller pictures, metadata your choice:** photos are shrunk on the device; date, camera and place are kept unless you choose to remove them.
 - **Offline:** files you have viewed are kept on the device, up to a size limit you choose.
 - **No lock-in:** every file can come back into the vault as a normal attachment, one by one or all at once.
-- **Never lose a file:** a file you add is saved in the vault as a normal attachment first and replaced by its Keyhole link only once the storage confirms the upload. If the upload fails or the app is closed meanwhile, the local attachment stays, and you can move it later.
+- **Never lose a file:** a file you add is saved in the vault as a normal attachment first and replaced by its Keyhole link only once the storage confirms the upload (it lists the file; a storage that cannot list, such as S3 credentials without the right to list or a WebDAV server without `PROPFIND`, is taken at its word when it accepts the upload). If the upload fails or the app is closed meanwhile, the local attachment stays, and you can move it later.
 
 | | |
 |---|---|
@@ -209,6 +209,7 @@ Keyhole connects **only** to the storage you configure, to upload and download y
 ## Limitations
 
 - **Videos from the iPhone's photo library are converted by iOS** when they are picked in Obsidian (Obsidian's app decides this, not Keyhole), with slightly different bytes each time. The same video picked twice is therefore stored twice, even with "Store each file only once". Videos recorded directly in Obsidian, or picked from the Files app, arrive unchanged. Videos recorded directly in Obsidian are not saved to the Photos app by iOS.
+- **"Store each file only once" compares videos (MP4, MOV, M4V) by their picture and sound data only.** A copy that differs only in what the container says about it (date, place, but also a rotation, or a cut that keeps the data and only notes where to start and stop) counts as the same video and links the one stored before.
 - Without Keyhole installed, the embeds show as broken images. The links contain the file name, so nothing is lost, and *Bring all Keyhole files back* restores normal attachments at any time.
 - Obsidian Publish cannot show Keyhole files.
 - Plain WebDAV downloads media completely before playback. Use S3 or the Keyhole server for large videos.

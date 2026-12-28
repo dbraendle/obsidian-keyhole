@@ -249,7 +249,8 @@ export class FileActions {
 	 * meanwhile must not point the deletion at another storage). A file a note in this vault
 	 * links is not deleted: its mark is taken back. Each mark is read once more right before its
 	 * file is deleted, so one taken back meanwhile by another device spares the file, also one
-	 * written over with a kept mark by a device that may not delete (removed here). Notes that
+	 * written over with a kept mark by a device that may not delete (removed here). A mark in a
+	 * later format than this version reads leaves its file alone (see marks.ts). Notes that
 	 * sync in or change while this runs are read too, and protect their files from then on.
 	 * A few files are handled at a time; `progress` hears of each one done. Failures are
 	 * collected, not thrown.
@@ -292,6 +293,11 @@ export class FileActions {
 								return;
 							}
 							if (state === "none") return;
+							if (state === "newer") {
+								// Written by a later version in a format this one cannot read: its file stays.
+								failed.push(`${m.key} (${t("marks.newerFormat")})`);
+								return;
+							}
 							use = await linked(m.key);
 						}
 						if (use === null) {

@@ -410,6 +410,7 @@ export const de: Record<TextKey, string> = {
 	"marks.noClock": "Dein Speicher nennt seine Uhrzeit nicht, deshalb kann Keyhole nicht sicher sagen, wie lange Dateien schon vorgemerkt sind. Es wurde nichts gelöscht.",
 	"marks.notUpload": "Diese Datei hat nicht Keyhole hochgeladen (ihr Name im Speicher hat eine andere Form), deshalb merkt Keyhole sie nicht vor. Entferne sie bei Bedarf selbst in deinem Speicher.",
 	"marks.pointerLeft": "ein Zeiger einer gelöschten Datei ließ sich nicht entfernen; es wird beim nächsten Mal erneut versucht",
+	"marks.newerFormat": "von einer neueren Keyhole-Version markiert; diese Version lässt die Datei in Ruhe, aktualisiere Keyhole auf diesem Gerät",
 	"marks.settingsChanged": "Keyhole: Die Einstellungen haben sich geändert, während der Dialog offen war (anderer Speicher oder anderer Ordner im Speicher?). Es wurde nichts geändert; öffne ihn noch einmal.",
 	"marks.stuck": "Keyhole: Dieses Gerät konnte die Vormerkung zum Löschen von „{name}“ nicht zurücknehmen (der Speicher hat Löschen und Ändern verweigert). Ein anderes Gerät kann die Datei löschen. Prüfe die Speicher-Berechtigungen dieses Geräts, oder zeige die Datei auf einem Gerät an, das löschen darf.",
 	"settings.tools": "Werkzeuge",

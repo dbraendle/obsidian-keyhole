@@ -7,7 +7,7 @@ import { blobSource } from "./storage/source";
 import { extensionForMime, mimeOf } from "./mime";
 import type { Resolver } from "./resolver";
 import type { KeyholeSettings } from "./settings";
-import type { StorageBackend } from "./storage/backend";
+import type { StorageBackend, StoredObject } from "./storage/backend";
 import { prepareImage } from "./image";
 import { contentId, ContentIndex, exists, pointerId, renditionOf, statOf, type Preparation } from "./dedup";
 import { isIsoMedia, mediaDataSha256 } from "./media-id";
@@ -184,14 +184,31 @@ export class Uploader {
 }
 
 /**
+ * What a storage answers when it cannot be asked for a listing at all: credentials without the
+ * right to list (403: S3 without s3:ListBucket, or allowed to list the vault's folder only), a
+ * server that does not know the request (405, 501: WebDAV without PROPFIND, e.g. plain nginx).
+ */
+const CANNOT_LIST = new Set([403, 405, 501]);
+
+/**
  * Confirms that an upload arrived: the storage lists the object, with the size that went up
  * where it reports one (0 means it does not). Some storages list a new object a moment late,
  * so it asks a few times before it gives up. Throws if the object is not there.
+ *
+ * A storage that cannot list (see CANNOT_LIST) has nothing more to say than its answer to the
+ * upload itself, which it accepted: that stands, as it did before 0.12. A storage that cannot
+ * be reached, or fails otherwise, confirms nothing.
  */
 export async function confirmStored(backend: StorageBackend, key: string, size: number, delays: number[] = CONFIRM_DELAYS_MS): Promise<void> {
 	for (const delay of delays) {
 		if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
-		const found = await statOf(backend, key);
+		let found: StoredObject | null;
+		try {
+			found = await statOf(backend, key);
+		} catch (err) {
+			if (CANNOT_LIST.has((err as { status?: number } | null)?.status ?? 0)) return;
+			throw err;
+		}
 		if (!found) continue;
 		if (found.size > 0 && found.size !== size) throw new Error(t("upload.sizeMismatch", { expected: size, actual: found.size }));
 		return;

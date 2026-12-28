@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
+- **Coming from 0.11:** update every device before you clean up, delete marked files or turn on "Store each file only once" (older versions delete for good and know neither marks nor pointers). A second device whose plugin settings do not sync asks once whether it is the same vault: answer **Connect**. If one vault uses the top level of a bucket and another vault a folder in the same bucket, the vault in the folder is held back after the update (it uploads, marks and deletes nothing there; its links keep showing): give it a bucket of its own.
+- Uploads also work where the storage cannot list files: S3 credentials without the right to list (or allowed to list the vault's folder only) and WebDAV servers without `PROPFIND` (plain nginx). There the upload counts as stored when the storage accepts it, as before 0.12; everywhere else Keyhole still waits until the storage lists the file. In the release candidates such uploads were reported as failed although the file was stored.
+- A file shown as a card (documents, archives and other files without a preview) now counts as shown, like pictures, audio, video and PDFs: its mark for deletion is taken back. Before, only pressing its download button did that.
+- Marks for deletion and the vault file leave room for later versions. A mark written in a later format (`keyhole-removed-v2` …) never gets its file deleted by this version; "Delete marked files" says so and leaves it. Fields a later version adds to `keyhole-vault.json` are kept when this version adds a missing field.
+- The README says how "Store each file only once" compares videos: by their picture and sound data, so a copy that differs only in rotation or in a cut noted in the container links the video stored before.
 - If a picture cannot be prepared while its location (or all metadata) is set to be removed, it no longer goes up as the original with its metadata: the upload fails, the local attachment stays, and Keyhole says why. With metadata kept, a picture that cannot be shrunk still goes up as it is.
 - "Delete marked files" lists the names of the files it is about to delete.
 - The README says that videos and other files go up with their metadata (a phone video usually carries its location).
